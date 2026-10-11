@@ -67,6 +67,7 @@ def convert(
     calibration_inputs: Any | None = None,
     capture_trace: bool = False,
     original_frontend_snapshot: dict[str, Any] | None = None,
+    rng_seed: int = 0,
 ) -> ConversionResult:
     """Convert a PyTorch model to MLIR.
 
@@ -91,6 +92,9 @@ def convert(
         original_frontend_snapshot: optional pre-quantization snapshot captured
             before an external quantizer mutates the model. An unavailable
             snapshot is preserved as unknown, never replaced by a quantized graph.
+        rng_seed: seed of the program's mutable MT19937 state global, as in
+            ``torch.manual_seed``.  Stochastic ops advance the state at runtime
+            following ATen's CPU generator (see docs/RNG_SEMANTICS.md).
     """
     if quantization_preapplied and quantization is None:
         raise ValueError("quantization_preapplied requires a quantization config")
@@ -153,6 +157,7 @@ def convert(
     # away before torch-mlir sees them. Falls back to letting the bridge
     # re-export the module if capture fails.
     exported_program = None
+    importer_decompositions = {}
     if capture_trace:
         # A traced conversion lowers exactly this export. Failed capture is not
         # hidden by the bridge exporting a different program on a second attempt.
@@ -163,6 +168,11 @@ def convert(
         try:
             raw = model if hasattr(model, "graph_signature") and hasattr(model, "graph_module") \
                 else capture_model(model, tuple(example_inputs))
+            preserve = backend == "fx_importer"
+            if preserve and raw is not model:
+                from m2m.capture.torch_export import _retain_static_queries
+
+                raw = _retain_static_queries(model, tuple(example_inputs), raw)
             if "original" not in trace_graphs:
                 trace_graphs["original"] = snapshot_exported_program(raw, stage="original")
             actual = snapshot_exported_program(raw, stage="quantized")
@@ -177,7 +187,9 @@ def convert(
             if decompose:
                 exported_program, _ = _prepare_exported_program(
                     raw, run_default_decompositions=True,
-                    export_decomposition_table=torch_mlir_gap_decompositions(), capture_trace=True)
+                    export_decomposition_table=torch_mlir_gap_decompositions(), capture_trace=True,
+                    preserve_supported_ops=preserve,
+                    importer_decompositions=importer_decompositions)
             else:
                 exported_program = raw
             for _ in range(8):
@@ -196,8 +208,10 @@ def convert(
                 model,
                 tuple(example_inputs),
                 export_decomposition_table=torch_mlir_gap_decompositions(),
+                preserve_supported_ops=(backend == "fx_importer"),
             )
             exported_program = artifact.exported_program or artifact.original_exported_program
+            importer_decompositions = artifact.strict_import_options()["dynamic_decompositions"]
             # Inline torch.no_grad() HOPs (wrap_with_set_grad_enabled) so the FXImporter
             # sees a flat graph (torch 2.7.x quantized exports keep these; modern stacks
             # inline them). Cascades to resolve their downstream ops.
@@ -225,6 +239,8 @@ def convert(
         emit_named_ops=emit_named,
         weights_path=weights_path,
         capture_trace=capture_trace,
+        rng_seed=rng_seed,
+        dynamic_decompositions=importer_decompositions,
     )
     # Stamp the representation level so downstream/merlin knows which contract it received
     # (default portable standard form vs the opt-in structured high-level form).
@@ -353,7 +369,9 @@ def convert(
         output_type=output_type,
         diagnostics=list(result.diagnostics),
         capture_trace=trace,
-        exported_program=exported_program,
+        # The program the bridge actually imported (it re-exports when none was supplied).
+        exported_program=(result.exported_program if result.exported_program is not None
+                          else exported_program),
         quantization_manifest=external_manifest,
     )
 
