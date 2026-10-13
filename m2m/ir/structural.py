@@ -333,7 +333,9 @@ def avg_pool(operands, meta, node_name):
         padding = vector(_fx_arg(meta, 3, None), 0)
         include = bool(_fx_arg(meta, 5, True))
         override = _fx_arg(meta, 6, None)
-    acc_elem = Float32Type() if isinstance(elem, (Float16Type, BFloat16Type)) else elem
+    # Native adaptive 3D pooling keeps its running sum in scalar_t,
+    # unlike the 2D opmath kernel. Each addition is a storage observation.
+    acc_elem = Float32Type() if isinstance(elem, (Float16Type, BFloat16Type)) and not (adaptive and ndim == 3) else elem
     casts, x = _cast_tensor(x, shape, acc_elem)
 
     def build(block, coords):
@@ -540,30 +542,35 @@ def mean(operands, meta, node_name):
         DecompResult,
         _bin_build,
         _cast_tensor,
-        _element_type_from_meta,
         _elementwise,
         _fx_arg,
         _keepdim_reshape,
+        _opaque_decomp,
         _reduce,
+        _reduction_dims,
+        _reduction_input,
         _shape_of,
         _splat_scalar,
     )
 
     x = operands[0]
     shape = _shape_of(x)
-    elem = _element_type_from_meta(meta)
-    acc = Float32Type() if isinstance(elem, (Float16Type, BFloat16Type)) else elem
-    ops, x = _cast_tensor(x, shape, acc)
-    dims = None if meta["_aten_target"] == "aten.mean.default" else _fx_arg(meta, 1, None)
-    dims = (
-        list(range(len(shape)))
-        if dims is None or dims == [] or dims == ()
-        else [dims]
-        if isinstance(dims, int)
-        else list(dims)
-    )
-    dims = sorted(set(d % max(len(shape), 1) for d in dims)) if shape else []
-    rops, value, reduced = _reduce(x, shape, dims, 0, arith.AddfOp, acc)
+    if shape is None or any(d < 0 for d in shape):
+        return _opaque_decomp("aten_mean_dim", operands, meta, "reduce", pattern_hint="reduce_mean")
+    prepared = _reduction_input(x, shape, meta)
+    if prepared is None:
+        return _opaque_decomp("aten_mean_dim", operands, meta, "reduce", pattern_hint="reduce_mean")
+    ops, x, acc, elem = prepared
+    raw_dims = None if meta.get("_aten_target") == "aten.mean.default" else _fx_arg(meta, 1, None)
+    dims = _reduction_dims(raw_dims, len(shape))
+    from .cpu_sum import short_contiguous_sum
+    source_value = getattr(_fx_arg(meta, 0), "meta", {}).get("val")
+    short = short_contiguous_sum(x, shape, source_value) if dims == list(range(len(shape))) else None
+    if short is None:
+        rops, value, reduced = _reduce(x, shape, dims, 0, arith.AddfOp, acc)
+    else:
+        rops, value = short
+        reduced = []
     ops += rops
     n = math.prod(shape[d] for d in dims)
     const, denom = _splat_scalar(n, TensorType(acc, reduced))
@@ -598,7 +605,10 @@ def embedding_bag(operands, meta, node_name):
     sample = operands[3] if len(operands) > 3 else None
     source = _fx_arg(meta, 0)
     source_value = getattr(source, "meta", {}).get("val", source)
-    fast = padding < 0 and (source_value is None or source_value.stride(1) == 1)
+    sample_source = _fx_arg(meta, 6, None)
+    sample_value = getattr(sample_source, "meta", {}).get("val", sample_source)
+    from .embedding_bag_cpu import fast_path_eligible
+    fast = fast_path_eligible(source_value, sample_value, padding_idx=padding)
     ops = list(casts)
     z, o, n, limit, pad = index(0), index(1), index(length), index(bags), index(padding)
     ops += [z, o, n, limit, pad]
@@ -717,7 +727,23 @@ def embedding_bag(operands, meta, node_name):
 
     extra, out = generate(list(values[0].shape), acc_elem, result)
     ops += extra
-    cast, out = _cast_tensor(out, list(values[0].shape), elem)
+    if fast and mode == 0 and isinstance(elem, BFloat16Type):
+        # FBGEMM's BF16 destination conversion uses the high-half rounding
+        # bias, including ties away from zero, rather than arith.truncf RNE.
+        from m2m.ir.decompositions import _elementwise
+        from xdsl.dialects.builtin import i16, i32
+        def round_bag(args, oe):
+            bits = arith.BitcastOp(args[0], i32)
+            bias = arith.ConstantOp.from_int_and_width(0x8000, 32)
+            rounded = arith.AddiOp(bits.result, bias.result)
+            shift = arith.ConstantOp.from_int_and_width(16, 32)
+            high = arith.ShRUIOp(rounded.result, shift.result)
+            narrow = arith.TruncIOp(high.result, i16)
+            result = arith.BitcastOp(narrow.result, oe)
+            return [bits, bias, rounded, shift, high, narrow, result], result.result
+        cast, out = _elementwise([out], TensorType(elem, list(values[0].shape)), round_bag)
+    else:
+        cast, out = _cast_tensor(out, list(values[0].shape), elem)
     ops += cast
     results = [out]
     for ordinal, value in enumerate(values[1:], 1):
