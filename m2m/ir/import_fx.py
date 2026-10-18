@@ -99,8 +99,7 @@ def _reg(family: str, *hints: str) -> None:
 
 _reg("elementwise", "add", "mul", "sub", "div", "floor_divide", "trunc_divide", "neg", "reciprocal", "pow",
      "pow_tensor_scalar", "exp", "sqrt", "rsqrt", "tanh", "abs", "floor", "ceil",
-     "log", "cos", "sin", "erf", "round", "sigmoid", "silu", "gelu", "relu", "clamp",
-     "copy", "clone", "contiguous", "identity")
+     "log", "cos", "sin", "erf", "round", "sigmoid", "silu", "gelu", "relu", "clamp")
 _reg("cast", "dtype_cast", "to_dtype")
 _reg("fill", "fill", "empty", "scalar_tensor")
 _reg("iota", "arange")
@@ -109,7 +108,9 @@ _reg("select", "where")
 _reg("minmax", "maximum", "minimum", "minmax")
 _reg("logical", "logical_and", "logical_not")
 _reg("bitwise", "bitwise_and", "bitwise_xor", "bitwise_not", "bitwise_right_shift")
-_reg("reduce", "reduce", "reduce_sum", "reduce_mean", "sum", "mean", "any", "bool_reduce")
+# Average pools and their backwards are window sums times a reciprocal count.
+_reg("reduce", "reduce", "reduce_sum", "reduce_mean", "sum", "mean", "any", "bool_reduce",
+     "avg_pool", "avg_pool_backward", "col2im")
 _reg("arg_reduce", "aten_min_dim", "aten_max_dim", "aten_argmin", "aten_argmax")
 _reg("contraction", "matmul", "batch_matmul", "int_matmul", "addmm", "linear",
      "conv2d", "convolution", "convolution_im2col_matmul", "convolution_backward",
@@ -118,9 +119,10 @@ _reg("normalization", "softmax", "layer_norm", "batch_norm")
 _reg("spectral", "fft_rfft2", "fft_irfft2")
 _reg("resize", "resize")
 _reg("attention", "sdpa")
+# A copy changes no value: clone/contiguous/identity are data movement, not arithmetic.
 _reg("layout", "view", "reshape", "unsqueeze", "squeeze", "flatten", "permute",
-     "transpose", "expand", "slice", "select", "slice_scatter", "split", "repeat",
-     "pad", "local_scalar")
+     "transpose", "expand", "slice", "select", "slice_scatter", "select_scatter", "split", "repeat",
+     "pad", "local_scalar", "copy", "clone", "contiguous", "identity", "broadcast")
 _reg("concat", "cat", "concat")
 _reg("gather_scatter", "gather", "embedding", "embedding_lookup", "index_gather",
      "mask_gather", "index_put", "mask_scatter", "nonzero")
@@ -129,7 +131,8 @@ _reg("search", "bucketize")
 _reg("random", "rand", "randn", "randperm", "native_dropout")
 _reg("quantize", "quantize_per_tensor", "quantize_per_channel", "quantize_per_group",
      "dequantize_per_tensor", "dequantize_per_channel", "dequantize_per_group",
-     "choose_qparams_per_tensor", "choose_qparams_per_channel", "dequantize", "quant_param")
+     "choose_qparams_per_tensor", "choose_qparams_per_channel", "dequantize", "quant_param",
+     "requantize", "acc_readout")
 
 
 def family_of(hint: str | None) -> str | None:
@@ -250,6 +253,43 @@ def _forward_fx_meta(
                     if "prov.fqn" not in op.attributes:
                         deepest = max(nonempty, key=lambda p: str(p).count("."))
                         op.attributes["prov.fqn"] = StringAttr(str(deepest))
+        _stamp_custom_metadata(op, fx_meta.get("custom") or {})
+
+
+def _stamp_custom_metadata(op: Operation, custom: dict[str, Any]) -> None:
+    """FX ``meta['custom']`` annotations that survive export -> ``prov.*`` attributes.
+
+    ``m2m_role`` names the part a node plays inside a rewritten source op (for
+    example ``im2col``, ``acc_seed``, ``readout``) -> ``prov.role``. ``m2m_quant``
+    holds literal quantization parameters -> ``prov.quant.<key>``. Neither
+    overwrites an attribute a decomposition already set.
+    """
+    from xdsl.dialects.builtin import ArrayAttr, Float64Type, FloatAttr, IntegerAttr, i64
+
+    def attribute(value: Any) -> Attribute | None:
+        if isinstance(value, bool):
+            return StringAttr("true" if value else "false")
+        if isinstance(value, int):
+            return IntegerAttr(value, i64)
+        if isinstance(value, float):
+            return FloatAttr(value, Float64Type())
+        if isinstance(value, str):
+            return StringAttr(value)
+        if isinstance(value, (list, tuple)) and value:
+            items = [attribute(item) for item in value]
+            return ArrayAttr(items) if all(item is not None for item in items) else None
+        return None
+
+    role = custom.get("m2m_role")
+    if isinstance(role, str) and "prov.role" not in op.attributes:
+        op.attributes["prov.role"] = StringAttr(role)
+    quant = custom.get("m2m_quant")
+    if isinstance(quant, dict):
+        for key, value in quant.items():
+            name = f"prov.quant.{key}"
+            converted = attribute(value)
+            if converted is not None and name not in op.attributes:
+                op.attributes[name] = converted
 
 
 def _torch_dtype_to_xdsl(dtype: torch.dtype) -> Attribute:
