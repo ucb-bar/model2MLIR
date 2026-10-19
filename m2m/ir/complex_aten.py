@@ -70,6 +70,13 @@ class _Scalar:
         return op.results[0]
 
     def c(self, value):
+        if (type(value) is int and isinstance(self.elem, Float32Type)
+                and abs(value) % (1 << max(0, abs(value).bit_length() - 24))):
+            if not -(1 << 63) <= value < (1 << 64):
+                raise ValueError('complex CPU coefficient requires a 64-bit Scalar')
+            unsigned = value >= (1 << 63)
+            integer = self.emit(arith.ConstantOp(IntegerAttr(value - (1 << 64) if unsigned else value, i64)))
+            return self.emit((arith.UIToFPOp if unsigned else arith.SIToFPOp)(integer, self.elem))
         return self.emit(arith.ConstantOp(FloatAttr(float(value), self.elem)))
 
     def cast(self, value, elem=None):
@@ -372,7 +379,7 @@ _PLANAR = {
         'scatter_add.default', 'scatter_reduce.two', 'select.int',
         'select_scatter.default', 'slice.Tensor', 'slice_scatter.default',
         'split_with_sizes.default', 'squeeze.dim', 'squeeze.dims', 'sub.Tensor',
-        'sum.dim_IntList', 'unsqueeze.default', 'view.default', 'where.self')
+        'sum.default', 'sum.dim_IntList', 'unsqueeze.default', 'view.default', 'where.self')
 }
 _CONTRACTIONS = {'aten.mm.default', 'aten.bmm.default', 'aten.addmm.default'}
 _QUERIES = {'aten.' + target for target in (
@@ -380,6 +387,7 @@ _QUERIES = {'aten.' + target for target in (
     'sym_storage_offset.default', 'sym_stride.int')}
 COMPLEX64_TARGETS = _POINTWISE | _PLANAR | _CONTRACTIONS | _QUERIES | {
     'aten.var.dim', 'aten.var.correction', 'aten._to_copy.default',
+    'aten.std.default', 'aten.std.dim', 'aten.std.correction',
     'aten.prod.default', 'aten.prod.dim_int',
 }
 
@@ -448,21 +456,62 @@ def pointwise(operands, meta, node_name):
         elem = Float32Type() if out_complex or op == 'abs' else i1
         def body(args, out_elem, component=component):
             b = _Scalar(Float64Type() if wide else Float32Type())
-            zs = [(b.cast(args[r]), b.cast(args[i]) if i is not None else b.c(0)) for r, i in positions]
+            if op in ('add', 'sub'):
+                from .cpu_arithmetic import cast as cpu_cast
+                convert = lambda value: cpu_cast(b.emit, value, b.elem)
+            else:
+                convert = b.cast
+            zs = [(convert(args[r]), convert(args[i]) if i is not None else b.c(0)) for r, i in positions]
             if op in ('add', 'sub', 'mul', 'div', 'eq', 'ne', 'pow'):
                 if len(zs) == 1:
                     literal = _fx_arg(meta, 0 if target == 'aten.pow.Scalar' else 1)
-                    literal = complex(literal)
-                    scalar = b.c(literal.real), b.c(literal.imag)
+                    components = (literal.real, literal.imag) if isinstance(literal, complex) else (literal, 0)
+                    if op in ('add', 'sub'):
+                        from .quant_attrs import fp32
+                        # TensorIterator copies a wrapped Scalar without the
+                        # checked conversion used for alpha itself.
+                        components = tuple(fp32(v) if isinstance(v, float) else v for v in components)
+                    scalar = b.c(components[0]), b.c(components[1])
                     zs = [scalar, zs[0]] if target == 'aten.pow.Scalar' else [zs[0], scalar]
                 a, c = zs
                 if op in ('add', 'sub'):
-                    alpha = complex(_fx_arg(meta, 2, 1))
-                    if alpha != 1:
-                        if alpha.imag == 0: c = b.mul(c[0], b.c(alpha.real)), b.mul(c[1], b.c(alpha.real))
-                        else: c = b.cmul(c, (b.c(alpha.real), b.c(alpha.imag)))
-                    fn = b.add if op == 'add' else b.sub
-                    result = fn(a[0], c[0]), fn(a[1], c[1])
+                    raw_alpha = _fx_arg(meta, 2, 1)
+                    from .cpu_arithmetic import negate_alpha
+                    alpha = negate_alpha(raw_alpha) if op == 'sub' else raw_alpha
+                    alpha_re, alpha_im = ((alpha.real, alpha.imag) if isinstance(alpha, complex) else (alpha, 0))
+                    from .cpu_arithmetic import check_coefficient
+                    check_coefficient(alpha_re, Float32Type())
+                    check_coefficient(alpha_im, Float32Type())
+                    # CPU add's complex fmadd is a full complex product plus
+                    # self, including both zero cross terms for real alpha.
+                    ar, ai = b.c(alpha_re), b.c(alpha_im)
+                    from .cpu_arithmetic import binary, nan_result, complex_profiles, rhs_scalar_run
+                    def mul(x, y): return binary(b.emit, arith.MulfOp, x, y)
+                    def add(x, y): return binary(b.emit, arith.AddfOp, x, y)
+                    def sub(x, y): return binary(b.emit, arith.SubfOp, x, y)
+                    def fma(x, y, z): return nan_result(b.emit, b.emit(math.FmaOp(x, y, z)), [x, y, z])
+                    def fms(x, y, z): return nan_result(b.emit, b.emit(math.FmaOp(x, y, b.neg(z))), [x, y, z])
+                    # AVX2 complex multiplication uses horizontal subtraction;
+                    # the scalar tail uses c10::complex's component equations.
+                    vmul = (lambda coefficient, value: mul(value, coefficient)) if rhs_scalar_run(meta) else mul
+                    vector = (sub(vmul(ar, c[0]), vmul(ai, c[1])),
+                              sub(vmul(ai, c[0]), vmul(b.neg(ar), c[1])))
+                    scalar = (sub(mul(ar, c[0]), mul(ai, c[1])),
+                              add(mul(ar, c[1]), mul(ai, c[0])))
+                    simd, auto, real_first, imag_first, re_other, im_other = complex_profiles(b.emit, meta)
+                    rz, iz = mul(ai, c[1]), mul(ai, c[0])
+                    fr = b.emit(math.FmaOp(ar, c[0], b.neg(rz)))
+                    fi = b.emit(math.FmaOp(ar, c[1], iz))
+                    fused = (b.select(re_other,
+                                      nan_result(b.emit, fr, [c[0], ar, rz]),
+                                      nan_result(b.emit, fr, [ar, c[0], rz])),
+                             b.select(im_other,
+                                      nan_result(b.emit, fi, [c[1], ar, iz]),
+                                      nan_result(b.emit, fi, [ar, c[1], iz])))
+                    c = tuple(b.select(simd, v, b.select(auto, f, s))
+                              for v, f, s in zip(vector, fused, scalar))
+                    result = (b.select(real_first, add(c[0], a[0]), add(a[0], c[0])),
+                              b.select(imag_first, add(c[1], a[1]), add(a[1], c[1])))
                 elif op == 'mul': result = b.cmul(a, c)
                 elif op == 'div': result = b.cdiv(a, c)
                 elif op in ('eq', 'ne'):
@@ -553,12 +602,21 @@ def planar(operands, meta, node_name):
 
 
 def dispatch(operands, meta, node_name):
-    if any(getattr(arg.meta.get('val'), 'dtype', None) not in (torch.complex64, torch.float32, torch.int64, torch.int32, torch.bool)
+    target = meta['_aten_target']
+    allowed = (torch.complex64, torch.float32, torch.int64, torch.int32, torch.bool)
+    if target in ('aten.add.Tensor', 'aten.sub.Tensor'):
+        allowed += (torch.float16, torch.bfloat16)
+    if any(getattr(arg.meta.get('val'), 'dtype', None) not in allowed
            for arg in meta['_fx_args'] if hasattr(arg, 'meta') and hasattr(arg.meta.get('val'), 'dtype')):
         raise ValueError('complex lowering currently requires complex64 components')
-    target = meta['_aten_target']
     if target in _POINTWISE: return pointwise(operands, meta, node_name)
     if target in _STRUCTURAL: return structural(operands, meta, node_name)
+    if target.startswith(('aten.sum.', 'aten.prod.')) and meta['val'].dtype == torch.bool:
+        # The requested dtype converts complex truthiness before reduction;
+        # a nonzero imaginary component must not be discarded.
+        converted = cast(operands, meta, node_name + '_truth')
+        reduced = DECOMPOSITION_TABLE[target]([converted.result], meta, node_name)
+        return _finish([*converted.ops, *reduced.ops], [reduced.result], meta, target.split('.')[1])
     if target.startswith('aten.mean.'): return mean(operands, meta, node_name)
     if target == 'aten.scatter_reduce.two': return scatter_reduce(operands, meta, node_name)
     if target == 'aten.col2im.default': return col2im(operands, meta, node_name)
@@ -566,6 +624,15 @@ def dispatch(operands, meta, node_name):
     if target in _PLANAR: return planar(operands, meta, node_name)
     if target in _CONTRACTIONS: return contraction(operands, meta, node_name)
     if target.startswith('aten.var.'): return variance(operands, meta, node_name)
+    if target.startswith('aten.std.'):
+        adapted = dict(meta, _aten_target=target.replace('aten.std.', 'aten.var.'))
+        if target.endswith('.default'):
+            adapted['_aten_target'] = 'aten.var.dim'
+            adapted['_fx_args'] = (_fx_arg(meta, 0), None, _fx_arg(meta, 1, True))
+        result = variance(operands, adapted, node_name)
+        emitted = _elementwise([result.result], result.result.type,
+                              lambda args, elem: ([op := math.SqrtOp(args[0])], op.result))
+        return _finish([*result.ops, *emitted[0]], [emitted[1]], meta, 'variance')
     if target.startswith('aten.prod.'): return product(operands, meta, node_name)
     if target == 'aten._to_copy.default': return cast(operands, meta, node_name)
     if target in _QUERIES:
@@ -648,7 +715,7 @@ def contraction(operands, meta, node_name):
 
 
 def variance(operands, meta, node_name):
-    from m2m.ir.decompositions import _reduce, _emit_reshape, _cast_tensor
+    from m2m.ir.decompositions import _reduce, _emit_reshape, _cast_tensor, _reduction_dims
     ops, pairs = _input_pairs(operands, meta)
     re, im = pairs[0]
     shape = list(re.type.get_shape()); rank = len(shape)
@@ -661,7 +728,7 @@ def variance(operands, meta, node_name):
         ops += emitted[0]; widened.append(emitted[1])
     re, im = widened
     raw_dims = _fx_arg(meta, 1)
-    dims = list(range(rank)) if raw_dims is None or raw_dims == [] else sorted({int(d) % rank for d in raw_dims})
+    dims = _reduction_dims(raw_dims, rank)
     count = pymath.prod(shape[d] for d in dims)
     correction = (1 if _fx_arg(meta, 2, True) else 0) if meta['_aten_target'].endswith('.dim') else _fx_arg(meta, 2, None)
     correction = 1 if correction is None else float(correction)
@@ -701,12 +768,11 @@ def variance(operands, meta, node_name):
 
 
 def product(operands, meta, node_name):
-    from m2m.ir.decompositions import _emit_reshape
+    from m2m.ir.decompositions import _emit_reshape, _reduction_dims
     ops, pairs = _input_pairs(operands, meta)
     re, im = pairs[0]
     shape = list(re.type.get_shape()); rank = len(shape)
-    if rank == 0: return _finish([], [operands[0]], meta, 'prod')
-    dims = list(range(rank)) if meta['_aten_target'] == 'aten.prod.default' else [int(_fx_arg(meta, 1)) % rank]
+    dims = _reduction_dims(None if meta['_aten_target'] == 'aten.prod.default' else _fx_arg(meta, 1), rank)
     reduced_shape = [extent for d, extent in enumerate(shape) if d not in dims]
     rt = TensorType(Float32Type(), reduced_shape)
     initial = []
@@ -715,7 +781,16 @@ def product(operands, meta, node_name):
         ops += emitted[0]; initial.append(emitted[1])
     block = Block(arg_types=[Float32Type()] * 4)
     b = _Scalar()
-    result = b.cmul((block.args[2], block.args[3]), (block.args[0], block.args[1]))
+    # Native scalar complex product prioritizes the real product in re and
+    # the imaginary product in im. Make NaN quieting/invalid bits explicit;
+    # LLVM may otherwise commute the two products (or fold the seed * 1).
+    from .cpu_arithmetic import binary
+    ar, ai, br, bi = block.args[2], block.args[3], block.args[0], block.args[1]
+    rr = binary(b.emit, arith.MulfOp, ar, br)
+    ii = binary(b.emit, arith.MulfOp, ai, bi)
+    ri = binary(b.emit, arith.MulfOp, ar, bi)
+    ir = binary(b.emit, arith.MulfOp, ai, br)
+    result = binary(b.emit, arith.SubfOp, rr, ii), binary(b.emit, arith.AddfOp, ri, ir)
     block.add_ops([*b.ops, YieldOp(*result)])
     projection = AffineMap(rank, 0, tuple(AffineExpr.dimension(d) for d in range(rank) if d not in dims))
     generic = GenericOp(inputs=[re, im], outputs=initial, body=Region(block),
@@ -754,11 +829,11 @@ def cast(operands, meta, node_name):
 
 
 def mean(operands, meta, node_name):
-    from m2m.ir.decompositions import _reduce, _emit_reshape
+    from m2m.ir.decompositions import _reduce, _emit_reshape, _reduction_dims
     ops, pairs = _input_pairs(operands, meta)
     shape = list(pairs[0][0].type.get_shape()); rank = len(shape)
     raw = None if meta['_aten_target'] == 'aten.mean.default' else _fx_arg(meta, 1)
-    dims = list(range(rank)) if raw is None or raw == [] else sorted({int(d) % rank for d in raw})
+    dims = _reduction_dims(raw, rank)
     count = pymath.prod(shape[d] for d in dims)
     sums = []
     for plane in pairs[0]:
@@ -766,11 +841,29 @@ def mean(operands, meta, node_name):
         ops += emitted
         sums.append(value)
     outputs = []
+    # sum allocates a contiguous result, then div_ runs TensorIterator over
+    # that result (not over the original reduction input's strides).
+    division_output = torch.empty(reduced_shape, dtype=torch.complex64, device='meta')
     for component in range(2):
         def body(args, elem, component=component):
             b = _Scalar()
             factor = b.div(b.c(1), b.c(count))
-            value = b.cmul(args, (factor, b.c(0)))[component]
+            from .cpu_arithmetic import binary, nan_result
+            # CPU mean is sum.div_(count). Complex division's scaled
+            # numerators use fused x + y*(+0), y + x*(-0), followed by
+            # multiplication by the rounded reciprocal. A NaN addend wins
+            # over an invalid 0*inf. The scalar tail keeps the primary NaN;
+            # the compiled two-vector loop puts the cross term first.
+            cross, primary = args[1 - component], args[component]
+            zero = b.c(0. if component == 0 else -0.)
+            numerator = b.emit(math.FmaOp(cross, zero, primary))
+            from .cpu_pointwise import flat_conversion_prefix
+            width = 512 if torch.backends.cpu.get_cpu_capability() == 'AVX512' else 256
+            vector = flat_conversion_prefix(b.emit, division_output, width // 32)
+            numerator = b.select(vector,
+                nan_result(b.emit, numerator, [cross, zero, primary]),
+                nan_result(b.emit, numerator, [primary, cross, zero]))
+            value = binary(b.emit, arith.MulfOp, numerator, factor)
             return b.ops, value
         emitted = _elementwise(sums, sums[0].type, body); ops += emitted[0]
         emitted = _emit_reshape(emitted[1], list(meta['val'].shape), Float32Type())
