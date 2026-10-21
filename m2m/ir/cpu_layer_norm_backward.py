@@ -2,10 +2,8 @@
 
 from math import prod
 
-from xdsl.dialects import memref, tensor
-from xdsl.dialects.builtin import IndexType, MemRefType, StridedLayoutAttr, TensorType, UnregisteredOp
-
-from .torch_cpu_rng import Emitter
+from xdsl.dialects import tensor
+from xdsl.dialects.builtin import TensorType
 
 
 def contiguous_storage_tensor(source, value):
@@ -19,27 +17,8 @@ def contiguous_storage_tensor(source, value):
             f"native statistics pointer span {offset}+{count} exceeds captured backing storage {capacity}; "
             f"shape={value.shape}, stride={value.stride()}"
         )
-    elem = source.type.element_type
-    typ = MemRefType(elem, shape, StridedLayoutAttr([None] * len(shape), None))
-    borrowed = UnregisteredOp.with_name("bufferization.to_buffer").create(operands=[source], result_types=[typ])
-    descriptor = memref.ExtractStridedMetaDataOp(borrowed.results[0])
-    linear_type = MemRefType(elem, [count], StridedLayoutAttr([1], None))
-    linear = memref.ReinterpretCastOp.from_dynamic(borrowed.results[0], [descriptor.offset], [count], [1], linear_type)
-    e = Emitter([borrowed, descriptor, linear])
-    empty = e.emit(tensor.EmptyOp([], TensorType(elem, shape)))
-
-    def body(b, j, output):
-        from xdsl.dialects import arith
-
-        loaded = b.emit(memref.LoadOp.get(linear.result, [j]))
-        coords = []
-        for axis, extent in enumerate(shape):
-            q = b.binary(arith.DivUIOp, j, b.integer(prod(shape[axis + 1 :]), IndexType()))
-            coords.append(b.binary(arith.RemUIOp, q, b.integer(extent, IndexType())))
-        return [b.emit(tensor.InsertOp(loaded, output, coords))]
-
-    (output,) = e.loop(count, [empty], body)
-    return e.ops, output
+    from .storage_resize import read_storage
+    return read_storage(source, shape, count, count)
 
 
 def weight_gradient(grad, source, mean, rstd, result_type):
@@ -54,8 +33,7 @@ def weight_gradient(grad, source, mean, rstd, result_type):
     from xdsl.dialects.builtin import Float64Type, f32
     from xdsl.dialects.math import FmaOp
 
-    from .cpu_reductions import Builder
-    from .decompositions import _cast_scalar_arg
+    from .builder import Builder
     from .structural import coordinates, generate
 
     shape = list(source.type.get_shape())
@@ -69,14 +47,9 @@ def weight_gradient(grad, source, mean, rstd, result_type):
     def build(block, column):
         b = Builder(block, computation_elem)
 
-        def cast(bb, value, elem):
-            ops, value = _cast_scalar_arg(value, elem)
-            bb.block.add_ops(ops)
-            return value
-
         def load(bb, value, indices):
             scalar = bb.put(tensor.ExtractOp(value, indices, value.type.element_type))
-            return cast(bb, scalar, computation_elem)
+            return bb.cast(scalar, computation_elem)
 
         def row(bb, i, total):
             coords = [*coordinates(bb.block, i, outer), *column]
@@ -85,13 +58,13 @@ def weight_gradient(grad, source, mean, rstd, result_type):
             m = load(bb, mean, coordinates(bb.block, i, list(mean.type.get_shape())))
             shift = bb.mul(bb.put(arith.NegfOp(a)), m)
             affine = bb.put(FmaOp(a, x, shift))
-            total = bb.put(FmaOp(dy, affine, cast(bb, total, computation_elem)))
-            return [cast(bb, total, storage_elem)]
+            total = bb.put(FmaOp(dy, affine, bb.cast(total, computation_elem)))
+            return [bb.cast(total, storage_elem)]
 
-        total, = b.loop(0, prod(outer), 1, [cast(b, b.fp(0), storage_elem)], row)
+        total, = b.loop(0, prod(outer), 1, [b.cast(b.fp(0), storage_elem)], row)
         # Native's second pass adds the thread buffer to an opmath +0 seed.
-        total = b.add(b.fp(0), cast(b, total, computation_elem))
-        return cast(b, total, result_type.element_type)
+        total = b.add(b.fp(0), b.cast(total, computation_elem))
+        return b.cast(total, result_type.element_type)
 
     return generate(normalized, result_type.element_type, build)
 
