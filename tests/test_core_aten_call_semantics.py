@@ -1,5 +1,4 @@
 """Execute Core ATen lowerings against eager, including every auxiliary result."""
-import itertools
 import numpy as np
 import pytest
 import torch
@@ -7,11 +6,10 @@ from xdsl.dialects import arith, cf, math as mlir_math
 from xdsl.dialects.builtin import ModuleOp, TensorType
 from xdsl.dialects.func import FuncOp, ReturnOp
 from xdsl.interpreter import Interpreter, InterpreterFunctions, impl, register_impls
-from xdsl.dialects.linalg.ops import GenericOp, IndexOp
 from xdsl.interpreters.arith import ArithFunctions
 from xdsl.interpreters.cf import CfFunctions
 from xdsl.interpreters.func import FuncFunctions
-from xdsl.interpreters.linalg import LinalgFunctions
+from tests.xdsl_linalg_compat import LinalgFunctions
 from tests.xdsl_math_compat import MathFunctions, SliceFunctions
 from xdsl.interpreters.scf import ScfFunctions
 from xdsl.interpreters.tensor import TensorFunctions
@@ -26,24 +24,6 @@ from test_native_batch_norm_training import _BatchNormInterpreterExtras
 
 @register_impls
 class _LoopExtras(InterpreterFunctions):
-    indices = ()
-
-    @impl(GenericOp)
-    def generic(self, interpreter, op, args):
-        n = len(op.inputs)
-        outputs = [a.copy() for a in args[n:]]
-        arrays = [*args[:n], *outputs]
-        maps = [m.data for m in op.indexing_maps]
-        previous = self.indices
-        for coords in itertools.product(*(range(r) for r in op.get_static_loop_ranges())):
-            self.indices = coords
-            scalars = tuple((a.load(m.eval(coords, ())) for a, m in zip(arrays, maps, strict=True)))
-            values = interpreter.run_ssacfg_region(op.body, scalars, 'generic')
-            for a, m, v in zip(outputs, maps[n:], values, strict=True):
-                a.store(m.eval(coords, ()), v)
-        self.indices = previous
-        return tuple(outputs)
-
     @impl(cf.AssertOp)
     def assertion(self, interpreter, op, args):
         assert args[0], op.msg.data
@@ -90,9 +70,13 @@ class _LoopExtras(InterpreterFunctions):
     def div(self, interpreter, op, args):
         return (args[0] // args[1],)
 
-    @impl(IndexOp)
-    def index(self, interpreter, op, args):
-        return (self.indices[op.dim.value.data],)
+def _interpreter(module):
+    interpreter = Interpreter(module)
+    for functions in [ArithFunctions(), CfFunctions(), FuncFunctions(), LinalgFunctions(), MathFunctions(), ScfFunctions(), TensorFunctions(), _BatchNormInterpreterExtras()]:
+        interpreter.register_implementations(functions)
+    for functions in [_ReviewInterpreterExtras(), _LoopExtras(), SliceFunctions()]:
+        interpreter.register_implementations(functions, override=True)
+    return interpreter
 
 def execute(lowering, target, inputs, args, expected, kwargs=None):
     types = [TensorType(_element_type_from_meta({'val': x}), list(x.shape)) for x in inputs]
@@ -103,12 +87,7 @@ def execute(lowering, target, inputs, args, expected, kwargs=None):
     block.add_ops([*result.ops, ReturnOp(*results)])
     module = ModuleOp([FuncOp('run', (types, [r.type for r in results]), Region(block))])
     module.verify()
-    interpreter = Interpreter(module)
-    for functions in [ArithFunctions(), CfFunctions(), FuncFunctions(), LinalgFunctions(), MathFunctions(), ScfFunctions(), TensorFunctions(), _BatchNormInterpreterExtras()]:
-        interpreter.register_implementations(functions)
-    interpreter.register_implementations(_ReviewInterpreterExtras(), override=True)
-    interpreter.register_implementations(_LoopExtras(), override=True)
-    interpreter.register_implementations(SliceFunctions(), override=True)
+    interpreter = _interpreter(module)
     actual = interpreter.call_op('run', tuple((ShapedArray(TypedPtr.new((x.to(torch.int8) if x.dtype == torch.uint8 else x).flatten().tolist(), xtype=xtype_for_el_type(t.element_type, interpreter.index_bitwidth)), list(x.shape)) for x, t in zip(inputs, types, strict=True))))
     expected = list(expected) if isinstance(expected, (tuple, list)) else [expected]
     return [torch.tensor(x.data, dtype=y.dtype).reshape(x.shape) for x, y in zip(actual, expected, strict=True)]
@@ -143,13 +122,15 @@ def test_batched_contraction_uses_the_input_arithmetic(dtype):
     actual, = execute(decompose_bmm, 'aten.bmm.default', [a, b], (None, None), expected)
     torch.testing.assert_close(actual, expected)
 
-@pytest.mark.parametrize('target', ['aten.ne.Tensor', 'aten.lt.Tensor', 'aten.ge.Tensor'])
-def test_comparison_promotes_inputs_and_handles_nan(target):
+@pytest.mark.parametrize('target,a,b', [
+    *((target, torch.tensor([[0, 2]], dtype=torch.int32), torch.tensor([0.5, float('nan')], dtype=torch.float64))
+      for target in ('aten.ne.Tensor', 'aten.lt.Tensor', 'aten.ge.Tensor')),
+    # Unsigned operands promote without sign extension.
+    ('aten.gt.Tensor', torch.tensor([127, 128, 255], dtype=torch.uint8), torch.tensor([126., 129., 254.])),
+    ('aten.mul.Tensor', torch.tensor([128, 255], dtype=torch.uint8), torch.tensor([2., 3.]))])
+def test_binary_promotion_and_nan_match_eager(target, a, b):
     from m2m.ir.decompositions import DECOMPOSITION_TABLE
-    a = torch.tensor([[0, 2]], dtype=torch.int32)
-    b = torch.tensor([0.5, float('nan')], dtype=torch.float64)
-    op = getattr(getattr(torch.ops.aten, target.split('.')[1]), 'Tensor')
-    expected = op(a, b)
+    expected = getattr(getattr(torch.ops.aten, target.split('.')[1]), 'Tensor')(a, b)
     actual, = execute(DECOMPOSITION_TABLE[target], target, [a, b], (a, b), expected)
     torch.testing.assert_close(actual, expected)
 
@@ -291,14 +272,6 @@ def test_truth_cast_and_boolean_float_cast(source,dtype):
     torch.testing.assert_close(actual,expected)
 
 
-def test_unsigned_comparison_promotes_without_sign_extension():
-    from m2m.ir.decompositions import DECOMPOSITION_TABLE
-    a=torch.tensor([127,128,255],dtype=torch.uint8)
-    b=torch.tensor([126.,129.,254.],dtype=torch.float32)
-    actual,=execute(DECOMPOSITION_TABLE['aten.gt.Tensor'],'aten.gt.Tensor',[a,b],(a,b),torch.gt(a,b))
-    torch.testing.assert_close(actual,torch.gt(a,b))
-
-
 def test_metadata_resize_preserves_values_and_explicit_input_update():
     import m2m
     class Resize(torch.nn.Module):
@@ -313,14 +286,6 @@ def test_metadata_resize_preserves_values_and_explicit_input_update():
     result.module.verify()
     signature=result.exported_program.graph_signature
     assert signature.output_specs[0].kind.name=='USER_INPUT_MUTATION'
-
-
-def test_unsigned_arithmetic_promotion_matches_eager():
-    from m2m.ir.decompositions import DECOMPOSITION_TABLE
-    a=torch.tensor([128,255],dtype=torch.uint8);b=torch.tensor([2.,3.])
-    expected=a*b
-    actual,=execute(DECOMPOSITION_TABLE['aten.mul.Tensor'],'aten.mul.Tensor',[a,b],(a,b),expected)
-    torch.testing.assert_close(actual,expected)
 
 
 @pytest.mark.parametrize('name,extra',[('sym_numel',()),('sym_size',(1,)),('sym_stride',(0,)),('sym_storage_offset',()),('sym_is_contiguous',())])
@@ -454,12 +419,7 @@ def test_embedding_bag_padding_mapping_and_promoted_export_abi(index_dtype, offs
     result = m2m.convert(Bag(), inputs, backend='fx_importer')
     assert result.ok and 'func.call' not in result.mlir_text
     result.module.verify()
-    interpreter = Interpreter(result.module)
-    for functions in (ArithFunctions(), CfFunctions(), FuncFunctions(), LinalgFunctions(),
-                      ScfFunctions(), TensorFunctions(), _BatchNormInterpreterExtras()):
-        interpreter.register_implementations(functions)
-    interpreter.register_implementations(_ReviewInterpreterExtras(), override=True)
-    interpreter.register_implementations(_LoopExtras(), override=True)
+    interpreter = _interpreter(result.module)
     types = [TensorType(_element_type_from_meta({'val': x}), list(x.shape)) for x in inputs]
     arrays = tuple(ShapedArray(TypedPtr.new(x.flatten().tolist(),
                       xtype=xtype_for_el_type(t.element_type, interpreter.index_bitwidth)), list(x.shape))

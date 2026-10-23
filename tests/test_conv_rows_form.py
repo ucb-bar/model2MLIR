@@ -15,14 +15,9 @@ import pytest
 import torch
 
 import m2m
-from tests.native_execution import _Call, assert_native_matches_eager, run_native
+from tests.native_execution import _Call, assert_native_matches_eager, run_native, seeded_randn as _r
 
 A = torch.ops.aten
-
-
-def _r(*shape, seed=0, dtype=torch.float32):
-    generator = torch.Generator().manual_seed(seed + sum(shape))
-    return torch.randn(*shape, generator=generator).to(dtype)
 
 
 def conv(stride, padding, dilation, groups, transposed=False, output_padding=None):
@@ -114,6 +109,4 @@ BACKWARD = {
 @pytest.mark.parametrize("name", sorted(BACKWARD))
 def test_convolution_backward_variants_match_eager(tmp_path, name):
     fn, inputs = BACKWARD[name]
-    result = m2m.convert(_Call(fn).eval(), inputs, backend="fx_importer")
-    assert result.ok and "func.call" not in result.mlir_text
     assert_native_matches_eager(tmp_path, fn, inputs, rtol=1e-4, atol=1e-4)

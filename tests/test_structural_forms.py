@@ -15,15 +15,10 @@ import pytest
 import torch
 
 import m2m
-from tests.native_execution import _Call, assert_native_matches_eager, run_native
+from tests.native_execution import _Call, assert_native_matches_eager, run_native, seeded_randn as _r
 
 A = torch.ops.aten
 GATHER = ("scf.for", "scf.while", "tensor.extract ", "linalg.index")
-
-
-def _r(*shape, dtype=torch.float32, seed=0):
-    generator = torch.Generator().manual_seed(seed + sum(shape))
-    return torch.randn(*shape, generator=generator).to(dtype)
 
 
 CASES = [
@@ -163,7 +158,7 @@ _CONV_INPUT_GRADIENT_SHA256 = {
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
-@pytest.mark.parametrize("index,geometry", enumerate([([1, 1], [1, 1], [1, 1], 1), ([2, 1], [0, 1], [2, 1], 2)]))
+@pytest.mark.parametrize("index,geometry", list(enumerate([([1, 1], [1, 1], [1, 1], 1), ([2, 1], [0, 1], [2, 1], 2)])))
 def test_convolution_backward_input_gradient_is_structural_and_unchanged(tmp_path, index, geometry, dtype):
     stride, padding, dilation, groups = geometry
 
@@ -188,6 +183,4 @@ def test_convolution_backward_input_gradient_is_structural_and_unchanged(tmp_pat
 def test_cat_skips_legacy_empty_operand(tmp_path):
     fn = lambda a, b: A.cat.default([a, b], 0)  # noqa: E731
     inputs = (_r(2, 3), torch.empty(0))
-    result = m2m.convert(_Call(fn).eval(), inputs, backend="fx_importer")
-    assert result.ok and "func.call" not in result.mlir_text
     assert_native_matches_eager(tmp_path, fn, inputs, rtol=0, atol=0)

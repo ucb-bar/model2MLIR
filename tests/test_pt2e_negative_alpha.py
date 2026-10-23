@@ -9,12 +9,11 @@ import torch
 import torch.ao.quantization.fx._decomposed  # noqa: F401
 
 import m2m
-from m2m.capture import integer_readout as ops
 from m2m.capture.pt2e_compat import allow_exported_model_train_eval
 from m2m.capture.pt2e_integer_reference import run_pt2e_integer_reference
 from m2m.capture.pt2e_integerize import integerize_pt2e
 from m2m.ir.quant_attrs import fp32
-from tests.native_execution import run_native
+from tests.native_execution import assert_integerized_exact, run_native
 from tests.test_exact_quant_arithmetic import SCHEMES, oracle_float32
 from tests.test_quant_schema import _check_capture
 
@@ -157,53 +156,8 @@ def test_negative_addmm_float_result_rounds_once(tmp_path):
             values.append(oracle_float32(value))
         expected.append(values)
     expected = np.array(expected, dtype=np.float32)
-    reference = run_pt2e_integer_reference(captured, (x, w, bias), expected_contractions=1)
-    integer, receipt = integerize_pt2e(captured, (x, w, bias))
-    assert receipt["refusals"] == [] and receipt["fused_requantizations"] == 0
-    np.testing.assert_array_equal(reference.output.numpy().view(np.uint32), expected.view(np.uint32))
-    np.testing.assert_array_equal(integer(x, w, bias).numpy().view(np.uint32), expected.view(np.uint32))
-    allow_exported_model_train_eval(integer)
-    actual, = run_native(tmp_path, integer, (x, w, bias), convert_options={"fully_standard": True})
-    np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
-
-
-def test_negative_addmm_exhaustive_int8_operand_pairs(tmp_path):
-    # Every one-term signed int8 product, with negative alpha and no bias.
-    x = torch.arange(-128, 128, dtype=torch.int8).reshape(-1, 1)
-    w = x.T.contiguous()
-    class Exhaustive(torch.nn.Module):
-        def forward(self, x, w):
-            dq = torch.ops.quantized_decomposed.dequantize_per_tensor.default
-            y = torch.addmm(torch.zeros(256), dq(x, 0.5, 0, -128, 127, torch.int8),
-                            dq(w, 0.25, 0, -128, 127, torch.int8), alpha=-1., beta=0.)
-            return torch.ops.quantized_decomposed.quantize_per_tensor.default(y, 0.25, 3, -128, 127, torch.int8)
-    captured = torch.export.export(Exhaustive(), (x, w)).module()
-    expected = _oracle(x, w, 0.5, [0.25], -1., None, 0., 0.25, SCHEMES[2])
-    reference = run_pt2e_integer_reference(captured, (x, w), expected_contractions=1)
-    integer, receipt = integerize_pt2e(captured, (x, w))
-    assert receipt["refusals"] == []
-    assert torch.equal(reference.output, expected) and torch.equal(integer(x, w), expected)
-    allow_exported_model_train_eval(integer)
-    actual, = run_native(tmp_path, integer, (x, w), convert_options={"fully_standard": True})
-    np.testing.assert_array_equal(actual, expected.numpy())
-
-
-@pytest.mark.parametrize("unsigned,low,high,zp", SCHEMES)
-def test_negative_readout_exhaustive_ties_zero_point_clamp_relu(tmp_path, unsigned, low, high, zp):
-    # Includes every byte-code half tie and neighboring integer, of both signs,
-    # plus the full int32 endpoints (no negation in int32 is permissible).
-    acc = torch.cat((torch.arange(-1025, 1026, dtype=torch.int32),
-                     torch.tensor([-(1 << 31), (1 << 31) - 1], dtype=torch.int32)))
-    def fn(acc):
-        return tuple(ops.exact_readout(acc, 0.5, [1.], -1., None, 1., 1., zp, low, high, relu, unsigned)
-                     for relu in (False, True))
-    actual = run_native(tmp_path, fn, (acc,), convert_options={"fully_standard": True})
-    for relu, native, eager in zip((False, True), actual, fn(acc), strict=True):
-        expected = np.array([min(high, max(low, round(max(Fraction(0), Fraction(-int(v), 2))
-                                                     if relu else Fraction(-int(v), 2)) + zp))
-                             for v in acc], dtype=np.uint8 if unsigned else np.int8)
-        np.testing.assert_array_equal(native, expected)
-        np.testing.assert_array_equal(eager.numpy(), expected)
+    _, receipt = assert_integerized_exact(tmp_path, captured, (x, w, bias), expected, view=np.uint32)
+    assert receipt["fused_requantizations"] == 0
 
 
 @pytest.mark.parametrize("alpha", [-2.**-1074, -2.**-1022, -0.1, -1., -1.5,
@@ -234,18 +188,3 @@ def test_unsupported_alpha_is_refused_cleanly(alpha):
     with pytest.raises(ValueError, match="finite|nonzero|exactly representable"):
         run_pt2e_integer_reference(captured, inputs)
 
-
-@pytest.mark.parametrize("dtype,zp", [(torch.int8, 128), (torch.uint8, -1), (torch.int16, 0)])
-def test_negative_alpha_does_not_admit_unsupported_input_schemes(dtype, zp):
-    low, high = (-128, 127) if dtype == torch.int8 else (0, 255)
-    class Unsupported(torch.nn.Module):
-        def forward(self, x, w):
-            dq = torch.ops.quantized_decomposed.dequantize_per_tensor.default
-            return torch.addmm(torch.zeros(1), dq(x, 0.5, zp, low, high, dtype),
-                               dq(w, 0.25, zp, low, high, dtype), alpha=-1.)
-    inputs = (torch.ones(1, 1, dtype=dtype), torch.ones(1, 1, dtype=dtype))
-    captured = torch.export.export(Unsupported(), inputs).module()
-    _, receipt = integerize_pt2e(captured, inputs)
-    assert receipt["quantized_contractions_integerized"] == 0 and len(receipt["refusals"]) == 1
-    with pytest.raises(ValueError, match="zero point|int8/uint8"):
-        run_pt2e_integer_reference(captured, inputs)

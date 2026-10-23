@@ -21,6 +21,7 @@ from xdsl.interpreters.arith import ArithFunctions
 from xdsl.interpreters.builtin import xtype_for_el_type
 from xdsl.interpreters.func import FuncFunctions
 from xdsl.interpreters.linalg import LinalgFunctions
+from tests.native_execution import _Call
 from tests.xdsl_math_compat import MathFunctions
 from xdsl.interpreters.scf import ScfFunctions
 from xdsl.interpreters.shaped_array import ShapedArray
@@ -86,17 +87,8 @@ class RNGFunctions(InterpreterFunctions):
         return (pymath.cos(args[0]),)
 
 
-class Module(torch.nn.Module):
-    def __init__(self, fn):
-        super().__init__()
-        self.fn = fn
-
-    def forward(self, *args):
-        return self.fn(*args)
-
-
 def interpreter_for(fn, inputs=(), seed=0):
-    result = m2m.convert(Module(fn), inputs, backend="fx_importer", rng_seed=seed)
+    result = m2m.convert(_Call(fn), inputs, backend="fx_importer", rng_seed=seed)
     assert result.ok
     assert result.exported_program is not None
     assert "func.call" not in result.mlir_text
@@ -189,19 +181,10 @@ def test_uniform_crosses_twist_boundary_and_empty_draw(dtype):
         )
 
 
-def test_inference_dropout_preserves_stream():
-    fn = lambda x: (*torch.ops.aten.native_dropout(x, 0.25, False), torch.rand(3))
-    x = torch.ones(3)
-    interpreter, _ = interpreter_for(fn, (x,))
-    torch.manual_seed(0)
-    actual = interpreter.call_op("forward", (as_array(x, interpreter),))
-    for value, eager in zip(actual, fn(x), strict=True):
-        torch.testing.assert_close(torch.tensor(value.data, dtype=eager.dtype), eager)
-
-
-@pytest.mark.parametrize("p", [0.0, 1.0])
-def test_training_dropout_endpoints_still_consume_bernoulli_draws(p):
-    fn = lambda x: (*torch.ops.aten.native_dropout(x, p, True), torch.rand(3))
+# Inference consumes no draws; the training endpoints still consume Bernoulli draws.
+@pytest.mark.parametrize("p,train", [(0.25, False), (0.0, True), (1.0, True)])
+def test_dropout_stream_consumption(p, train):
+    fn = lambda x: (*torch.ops.aten.native_dropout(x, p, train), torch.rand(3))
     x = torch.ones(3)
     interpreter, _ = interpreter_for(fn, (x,))
     torch.manual_seed(0)
@@ -222,7 +205,7 @@ def test_conversion_exposes_the_imported_program_without_precapture(monkeypatch)
 
     monkeypatch.setattr(FXImporter, "import_graph", record)
     result = m2m.convert(
-        Module(lambda: torch.rand(3)), (), backend="fx_importer", decompose=False
+        _Call(lambda: torch.rand(3)), (), backend="fx_importer", decompose=False
     )
     assert result.ok
     assert result.exported_program is captured[0]
