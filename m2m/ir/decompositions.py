@@ -422,9 +422,29 @@ def decompose_linear(
     x = operands[0]  # input: [M, K]
     w = operands[1]  # weight: [N, K]
 
-    # Get result type from metadata (preserve operand dtype, e.g. bf16)
+    # Get result type from metadata (preserve operand dtype, e.g. bf16).
+    # linalg.matmul is rank 2.  ATen linear accepts arbitrary leading batch
+    # dimensions, so collapse those dimensions, multiply, then restore them.
     val: Any = meta["val"]
     result_type = TensorType(_t_elem(x), _static_shape(val.shape))
+    x_type = x.type
+    if not isinstance(x_type, TensorType):
+        raise TypeError("linear input must be a ranked tensor")
+    x_shape = list(x_type.get_shape())
+    out_shape = list(result_type.get_shape())
+    if len(x_shape) < 2 or len(out_shape) != len(x_shape) or any(d < 0 for d in (*x_shape, *out_shape)):
+        raise TypeError("linear needs static matching input and output ranks")
+    rows = 1
+    for dim in x_shape[:-1]:
+        rows *= dim
+    flat_x = x
+    if len(x_shape) > 2:
+        reshaped = _emit_reshape(x, [rows, x_shape[-1]], _t_elem(x))
+        if reshaped is None:
+            raise TypeError("linear input batch dimensions cannot be collapsed")
+        reshape_ops, flat_x = reshaped
+        ops.extend(reshape_ops)
+    flat_result_type = TensorType(_t_elem(x), [rows, out_shape[-1]])
 
     # Step 1: Transpose weight [N, K] -> [K, N]
     w_type = w.type
@@ -453,13 +473,13 @@ def decompose_linear(
     ops.append(transpose)
 
     # Step 2: Matmul: x [M, K] @ w^T [K, N] -> [M, N]
-    mm_empty = _make_empty(result_type)
+    mm_empty = _make_empty(flat_result_type)
     ops.append(mm_empty)
 
     matmul = MatmulOp(
-        inputs=[x, transpose.results[0]],
+        inputs=[flat_x, transpose.results[0]],
         outputs=[mm_empty.results[0]],
-        res=[result_type],
+        res=[flat_result_type],
     )
     rid = _next_region_id("matmul")
     _attach_region_id(matmul, rid)
@@ -474,6 +494,12 @@ def decompose_linear(
     ops.append(matmul)
 
     result = matmul.results[0]
+    if len(out_shape) > 2:
+        restored = _emit_reshape(result, out_shape, _t_elem(x))
+        if restored is None:
+            raise TypeError("linear output batch dimensions cannot be restored")
+        restore_ops, result = restored
+        ops.extend(restore_ops)
 
     # Step 3: Bias addition. linear(x, w, b) = matmul + b, with b ([N]) broadcast over the
     # leading dims of the result ([..., N]). Emit a linalg.generic add whose bias input uses a
@@ -488,7 +514,6 @@ def decompose_linear(
     # activation case as aten.addmm, handled separately), so adding the bias here can't double
     # it. In practice this fires for over-rank (>=3-D) linears.
     bias = operands[2] if len(operands) > 2 else None
-    out_shape = result_type.get_shape()
     elem = result_type.element_type
     if bias is not None and isinstance(bias.type, TensorType):
         from xdsl.dialects.arith import AddfOp
@@ -7274,6 +7299,7 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten._to_copy.default": decompose_to_copy,
     "aten.to.dtype": decompose_to_copy,           # dtype cast (quantization dequant path)
     "aten.to.dtype_layout": decompose_to_copy,
+    "aten.type_as.default": decompose_to_copy,
     # in-place arithmetic variants (functionalized) -- same lowering as out-of-place
     "aten.add_.Tensor": decompose_add_tensor,
     "aten.mul_.Tensor": decompose_mul_tensor,

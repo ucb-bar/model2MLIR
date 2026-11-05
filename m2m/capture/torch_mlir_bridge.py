@@ -67,6 +67,7 @@ class BridgeResult:
     mlir_text: str = ""
     diagnostics: list[str] = field(default_factory=list)
     trace_dispositions: dict[str, Any] = field(default_factory=dict)
+    import_diagnostics: list[dict[str, str]] = field(default_factory=list)
 
 
 def _try_torch_mlir_import() -> Any:
@@ -252,6 +253,11 @@ def bridge_fx_graph(
             pass
         importer = FXImporter(emit_named_ops=emit_named_ops)
         module = importer.import_graph(exported)
+        result.import_diagnostics = [
+            {"fx_node": item.fx_node, "level": item.level, "message": item.message}
+            for item in importer.diagnostics
+            if item.level != "info" or item.message.startswith("Opaque:")
+        ]
         result.trace_dispositions = dict(importer.trace_dispositions)
         errors = [d for d in importer.diagnostics if d.level == "error"]
         if errors:
