@@ -98,7 +98,9 @@ def get_model_and_inputs() -> tuple[nn.Module, tuple[torch.Tensor, ...]]:
         cfg.num_hidden_layers = int(n_layers)
         cfg.use_cache = False
         cfg.tie_word_embeddings = False       # so quantize_ can swap the head without touching embeddings
-        model = AutoModelForCausalLM.from_config(cfg, dtype=torch.float32)
+        # Transformers 4.53 routes construction precision through torch_dtype;
+        # dtype is forwarded to Gemma2ForCausalLM.__init__ and is rejected.
+        model = AutoModelForCausalLM.from_config(cfg, torch_dtype=torch.float32)
     else:
         # Load with the tie INTACT. Passing tie_word_embeddings=False here makes transformers look for an
         # `lm_head.weight` that a tied checkpoint does not contain, and it reports
@@ -134,7 +136,10 @@ def get_model_and_inputs() -> tuple[nn.Module, tuple[torch.Tensor, ...]]:
 
     vocab = model.config.vocab_size
     if os.environ.get("M2M_GEMMA_SESSION") in {"decode", "e2e"}:
-        from m2m.capture.causal_session import make_causal_program_capture, make_decode_session
+        from m2m.capture.causal_session import (
+            make_causal_program_capture,
+            make_decode_session,
+        )
 
         factory = (make_causal_program_capture
                    if os.environ.get("M2M_GEMMA_SESSION") == "e2e" else make_decode_session)
