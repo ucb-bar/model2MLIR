@@ -27,6 +27,66 @@ import torch
 from torch import nn
 
 
+def _legacy_functional_cache(lm: nn.Module, capacity: int, *, decode: bool):
+    """Functional cache for Transformers 4.53, before ``StaticLayer`` existed.
+
+    The 4.x ``Cache`` interface has one ``update`` call per layer. Keep the same
+    per-layer tensor objects used by the newer session ABI so the stage wrappers
+    and their exported state remain version independent.
+    """
+    from transformers.cache_utils import Cache
+
+    count, kv_heads, head_dim = _cache_geometry(lm)
+    parameter = next(lm.parameters())
+
+    class _Layer:
+        def __init__(self):
+            shape = (1, kv_heads, capacity, head_dim)
+            self.keys = torch.zeros(shape, dtype=parameter.dtype, device=parameter.device)
+            self.values = torch.zeros(shape, dtype=parameter.dtype, device=parameter.device)
+            self.cumulative_length = torch.zeros((1,), dtype=torch.long, device=parameter.device)
+
+        def get_seq_length(self):
+            return self.cumulative_length[0]
+
+    class _Cache(Cache):
+        is_compileable = True
+
+        def __init__(self):
+            super().__init__()
+            self.layers = [_Layer() for _ in range(count)]
+
+        def update(self, key_states, value_states, layer_idx, cache_kwargs=None):
+            layer = self.layers[layer_idx]
+            tokens = key_states.shape[-2]
+            if tokens > capacity:
+                raise ValueError("cache update exceeds fixed capacity")
+            if decode:
+                if tokens != 1:
+                    raise ValueError("functional decode cache requires one token")
+                slots = torch.arange(capacity, device=key_states.device)
+                selected = (slots == layer.cumulative_length.reshape(1)).reshape(1, 1, -1, 1)
+                layer.keys = torch.where(selected, key_states, layer.keys)
+                layer.values = torch.where(selected, value_states, layer.values)
+                layer.cumulative_length = layer.cumulative_length + 1
+            else:
+                layer.keys = torch.nn.functional.pad(key_states, (0, 0, 0, capacity - tokens))
+                layer.values = torch.nn.functional.pad(value_states, (0, 0, 0, capacity - tokens))
+                layer.cumulative_length = torch.full_like(layer.cumulative_length, tokens)
+            return layer.keys, layer.values
+
+        def get_seq_length(self, layer_idx=0):
+            return self.layers[layer_idx].get_seq_length()
+
+        def get_max_cache_shape(self):
+            return capacity
+
+        def get_mask_sizes(self, cache_position, layer_idx):
+            return capacity, 0
+
+    return _Cache()
+
+
 def _cache_geometry(lm: nn.Module) -> tuple[int, int, int]:
     config = lm.config.get_text_config(decoder=True)
     layers = int(config.num_hidden_layers)
@@ -56,7 +116,11 @@ def _static_layer_initializer(static_layer: type):
 
 
 def _new_static_cache(lm: nn.Module, capacity: int):
-    from transformers.cache_utils import StaticCache
+    from transformers import cache_utils
+
+    if not hasattr(cache_utils, "StaticLayer"):
+        return _legacy_functional_cache(lm, capacity, decode=False)
+    StaticCache = cache_utils.StaticCache
 
     layers, kv_heads, head_dim = _cache_geometry(lm)
     cache = StaticCache(config=lm.config, max_cache_len=capacity)
@@ -76,7 +140,11 @@ def _new_decode_cache(lm: nn.Module, capacity: int):
     update below is a broadcast ``where`` over the fixed cache slots and stays entirely in the
     compiler-owned tensor dialect.
     """
-    from transformers.cache_utils import Cache, StaticLayer
+    from transformers import cache_utils
+
+    if not hasattr(cache_utils, "StaticLayer"):
+        return _legacy_functional_cache(lm, capacity, decode=True)
+    Cache, StaticLayer = cache_utils.Cache, cache_utils.StaticLayer
 
     initialize = _static_layer_initializer(StaticLayer)
 
@@ -107,7 +175,11 @@ def _new_decode_cache(lm: nn.Module, capacity: int):
 
 def _new_prefill_cache(lm: nn.Module, capacity: int):
     """Functional cache whose one update fills a fixed-capacity prefix from position zero."""
-    from transformers.cache_utils import Cache, StaticLayer
+    from transformers import cache_utils
+
+    if not hasattr(cache_utils, "StaticLayer"):
+        return _legacy_functional_cache(lm, capacity, decode=False)
+    Cache, StaticLayer = cache_utils.Cache, cache_utils.StaticLayer
 
     initialize = _static_layer_initializer(StaticLayer)
 
@@ -390,7 +462,8 @@ class CausalMultiProgramCapture:
     def _external_runtime_session(self, *, quality_reference: np.ndarray | None = None):
         """Build the exact prefill/decode modules and functional tensor routing contract."""
         from m2m.capture.external_runtime import (
-            ExternalRuntimeProgram, make_external_runtime_session,
+            ExternalRuntimeProgram,
+            make_external_runtime_session,
         )
 
         capacity = self.prefill_tokens + self.decode_tokens

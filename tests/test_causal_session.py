@@ -30,6 +30,35 @@ def test_fixed_cache_prefill_is_functional_and_exports_fixed_capacity_state():
     assert len(exported.graph_signature.output_specs) == 3
 
 
+def test_legacy_gemma_cache_matches_full_sequence():
+    transformers = pytest.importorskip("transformers")
+    from transformers import cache_utils
+
+    if hasattr(cache_utils, "StaticLayer"):
+        pytest.skip("the legacy cache is used only before StaticLayer")
+    config = transformers.Gemma2Config(
+        vocab_size=32, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=8,
+        max_position_embeddings=32, sliding_window=16,
+    )
+    config._attn_implementation = "eager"
+    lm = transformers.Gemma2ForCausalLM(config).eval()
+    tokens = torch.tensor([[1, 2, 3, 4, 5]])
+    with torch.no_grad():
+        expected = lm(input_ids=tokens, use_cache=False).logits[:, -1, :]
+        prefill = FixedCachePrefillStage(lm, capacity=7).eval()
+        _, cache, position = prefill(tokens[:, :4])
+        static_cache, static_position = prefill_state(lm, tokens[:, :4], capacity=7)
+        decode = FixedCacheDecodeStep(lm, capacity=7).eval()
+        actual, next_cache, next_position = decode(tokens[:, 4:], cache, position)
+
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(cache, static_cache)
+    assert position.tolist() == static_position.tolist() == [4, 4]
+    assert next_position.tolist() == [5, 5]
+    assert next_cache.shape == (2, 2, 1, 2, 7, 8)
+
+
 def test_fixed_cache_prefill_owns_length_with_older_static_layer(monkeypatch):
     from transformers.cache_utils import StaticLayer
 
