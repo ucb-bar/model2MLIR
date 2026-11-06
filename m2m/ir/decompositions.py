@@ -355,8 +355,11 @@ def _elementwise(
 
 def _splat_scalar(scalar: Any, result_type: TensorType):
     """Build a full-shape constant tensor by splatting a scalar (for binary-with-scalar)."""
-    from xdsl.dialects.arith import ConstantOp, SIToFPOp
-    from xdsl.dialects.builtin import Float32Type, FloatAttr, IntegerAttr, IntegerType, i64
+    from xdsl.dialects.arith import ConstantOp, SIToFPOp, TruncFOp
+    from xdsl.dialects.builtin import (
+        Float32Type, Float8E4M3FNType, Float8E4M3FNUZType, Float8E5M2Type,
+        Float8E5M2FNUZType, Float8E8M0FNUType, FloatAttr, IntegerAttr, IntegerType, i64,
+    )
     from xdsl.dialects.tensor import SplatOp
 
     elem = result_type.element_type
@@ -365,6 +368,11 @@ def _splat_scalar(scalar: Any, result_type: TensorType):
     if isinstance(elem, IntegerType):
         const = ConstantOp(IntegerAttr(int(scalar), elem), elem)
         ops, value = [const], const.result
+    elif isinstance(elem, (Float8E4M3FNType, Float8E4M3FNUZType,
+                           Float8E5M2Type, Float8E5M2FNUZType, Float8E8M0FNUType)):
+        const = ConstantOp(FloatAttr(float(scalar), Float32Type()), Float32Type())
+        cast = TruncFOp(const.result, elem)
+        ops, value = [const, cast], cast.result
     elif (
         type(scalar) is int
         and isinstance(elem, Float32Type)
@@ -6136,6 +6144,11 @@ def _element_type_from_meta(meta: dict[str, Any]) -> Any:
         BFloat16Type,
         Float16Type,
         Float64Type,
+        Float8E4M3FNType,
+        Float8E4M3FNUZType,
+        Float8E5M2Type,
+        Float8E5M2FNUZType,
+        Float8E8M0FNUType,
         IntegerType,
     )
 
@@ -6166,12 +6179,15 @@ def _element_type_from_meta(meta: dict[str, Any]) -> Any:
         return IntegerType(32)
     if d == torch.int64:
         return IntegerType(64)
-    # fp8 flows through compute as f32 (xDSL has no builtin Float8 / closed AnyFloat
-    # union; see _torch_dtype_to_xdsl). The fp8 scheme is recorded as a module attribute.
-    _f8 = {getattr(torch, n, None) for n in ("float8_e4m3fn", "float8_e5m2",
-                                             "float8_e4m3fnuz", "float8_e5m2fnuz", "float8_e8m0fnu")}
-    if d in _f8:
-        return Float32Type()
+    fp8 = {
+        getattr(torch, "float8_e4m3fn", None): Float8E4M3FNType,
+        getattr(torch, "float8_e5m2", None): Float8E5M2Type,
+        getattr(torch, "float8_e4m3fnuz", None): Float8E4M3FNUZType,
+        getattr(torch, "float8_e5m2fnuz", None): Float8E5M2FNUZType,
+        getattr(torch, "float8_e8m0fnu", None): Float8E8M0FNUType,
+    }
+    if d in fp8:
+        return fp8[d]()
     return Float32Type()
 
 
