@@ -46,6 +46,11 @@ from xdsl.dialects.builtin import (
     Float16Type,
     Float32Type,
     Float64Type,
+    Float8E4M3FNType,
+    Float8E4M3FNUZType,
+    Float8E5M2Type,
+    Float8E5M2FNUZType,
+    Float8E8M0FNUType,
     FunctionType,
     ModuleOp,
     StringAttr,
@@ -67,7 +72,6 @@ from m2m.ir.decompositions import (
     DecompFn,
     reset_region_counters,
 )
-from m2m.ir.types import Float8E4M3FNType, Float8E5M2Type
 
 # Tags the FX-side graph passes (in ``compgen.transforms.graph_passes``) set
 # on ``node.meta``. ``FXImporter`` forwards each onto the emitted xDSL ops
@@ -253,19 +257,15 @@ def _torch_dtype_to_xdsl(dtype: torch.dtype) -> Attribute:
         torch.float16: Float16Type,
         torch.bfloat16: BFloat16Type,
     }
-    # FP8: torch's float8 dtypes (e4m3fn / e5m2) have MLIR-native equivalents
-    # (f8E4M3FN, f8E5M2) but xDSL 0.65 ships no builtin Float8 type and its
-    # `AnyFloat` is a closed union, so linalg body-builders (transpose/generic)
-    # reject our custom Float8 type with an AnyFloat assertion. Since we can't
-    # patch xDSL (and fp8 here is for representation, not execution), fp8 tensors
-    # flow through the compute path as f32; the exact torchAO fp8 scheme is recorded
-    # as the module attribute `prov.quantization` so the quantization is still captured.
-    # `Float8E4M3FNType`/`Float8E5M2Type` remain available for a future xDSL that
-    # supports f8 natively (or a torch-mlir round-trip).
-    _f8 = {getattr(torch, n, None) for n in ("float8_e4m3fn", "float8_e5m2",
-                                             "float8_e4m3fnuz", "float8_e5m2fnuz", "float8_e8m0fnu")}
-    if dtype in _f8:
-        return Float32Type()
+    fp8 = {
+        getattr(torch, "float8_e4m3fn", None): Float8E4M3FNType,
+        getattr(torch, "float8_e5m2", None): Float8E5M2Type,
+        getattr(torch, "float8_e4m3fnuz", None): Float8E4M3FNUZType,
+        getattr(torch, "float8_e5m2fnuz", None): Float8E5M2FNUZType,
+        getattr(torch, "float8_e8m0fnu", None): Float8E8M0FNUType,
+    }
+    if dtype in fp8:
+        return fp8[dtype]()
     # Bool -> i1 (so arith.select conds / comparison results verify) and integers ->
     # their bitwidth, instead of silently defaulting to f32.
     from xdsl.dialects.builtin import IntegerType
