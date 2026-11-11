@@ -7,7 +7,7 @@
   "backbone_revision": "7b375e1b73b11138ff12fe22c8f2822d8fe03467",
   "backbone_safetensors_sha256": "b9bfd456c9472c0acd5719d6e514c4b859891af205ee1a736552fd3497b8b0c3",
   "seed": 0,
-  "geometry_sha256": "496f6a78cbd16ca3a8be1a1511648d0ed94b430b7d8dedf16d6ee5158959d762",
+  "geometry_sha256": "f13bcd5db0d07401f6bf9b8d6ed45203105107fb2c67b72f27995280f069e247",
   "stage_inputs": {
     "prefix_encode": [
       {
@@ -364,7 +364,14 @@
           2048,
           720
         ],
-        "weight_dtype": "torch.float32"
+        "weight_dtype": "torch.float32",
+        "initial_e8m0_codes": {
+          "activation": 121,
+          "weight": 115,
+          "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+          "activation_amax": 4.926080226898193,
+          "weight_amax": 0.06640625
+        }
       },
       "board_scope": "one or more bounded 32x32 panels before full geometry",
       "quantization_boundary": {
@@ -376,7 +383,16 @@
         "intermediate_policy": "keep connected operations device-resident; enumerate and time every unavoidable host transfer",
         "weight_fp8_codes_present": false,
         "activation_scale_selected": false,
-        "ready_for_atlas_compile": false
+        "ready_for_atlas_compile": false,
+        "qualified_panel": {
+          "fixture": "fixtures/gate32/panel.npz",
+          "receipt": "fixtures/gate32/receipt.json",
+          "fixture_sha256": "6b9454ec6d25b2e5bf86ab8b67968ea4877496b7ca11523bf499f6326cc585ab",
+          "activation_e8m0_code": 121,
+          "weight_e8m0_code": 115,
+          "fp8_codes": "TorchAO exact versus independent ml_dtypes pack",
+          "target_mxu_scale_and_output": "not yet qualified"
+        }
       }
     },
     {
@@ -496,7 +512,14 @@
             768,
             768
           ],
-          "weight_dtype": "torch.float32"
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 9.629186630249023,
+            "weight_amax": 0.302734375
+          }
         },
         {
           "stage": "prefix_encode",
@@ -517,7 +540,14 @@
             768,
             768
           ],
-          "weight_dtype": "torch.float32"
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 9.629186630249023,
+            "weight_amax": 0.3046875
+          }
         },
         {
           "stage": "prefix_encode",
@@ -538,7 +568,14 @@
             768,
             768
           ],
-          "weight_dtype": "torch.float32"
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 116,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 9.629186630249023,
+            "weight_amax": 0.1953125
+          }
         },
         {
           "stage": "prefix_encode",
@@ -559,7 +596,14 @@
             768,
             768
           ],
-          "weight_dtype": "torch.float32"
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 120,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 3.200016498565674,
+            "weight_amax": 0.34765625
+          }
         },
         {
           "stage": "prefix_encode",
@@ -595,7 +639,14 @@
             3072,
             768
           ],
-          "weight_dtype": "torch.float32"
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 13.630349159240723,
+            "weight_amax": 0.30859375
+          }
         },
         {
           "stage": "prefix_encode",
@@ -616,7 +667,14 @@
             768,
             3072
           ],
-          "weight_dtype": "torch.float32"
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 10.97803020477295,
+            "weight_amax": 0.263671875
+          }
         }
       ],
       "attention_qk": {
