@@ -16,6 +16,7 @@ from pathlib import Path
 
 import torch
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from loader import get_model_and_inputs
 
@@ -45,7 +46,9 @@ def main() -> None:
 
     names = {id(module): name for name, module in capture.model.named_modules()}
     calls: list[dict] = []
+    attention_calls: list[dict] = []
     stage = "prefix_encode"
+    layer_stack: list[str] = []
     module_types = (nn.Linear, nn.Conv2d, nn.Embedding, nn.LayerNorm, nn.RMSNorm,
                     nn.SiLU, nn.GELU, nn.Softmax)
 
@@ -79,8 +82,35 @@ def main() -> None:
 
     handles = [module.register_forward_hook(hook)
                for module in capture.model.modules() if isinstance(module, module_types)]
+    for name, module in capture.model.named_modules():
+        if ".layers." not in name or not name.rsplit(".layers.", 1)[1].isdigit():
+            continue
+        handles.append(module.register_forward_pre_hook(
+            lambda _module, _inputs, name=name: layer_stack.append(name)))
+
+        def leave_layer(_module, _inputs, _output) -> None:
+            layer_stack.pop()
+
+        handles.append(module.register_forward_hook(leave_layer))
+
+    class BatchMatmulProbe(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if any(word in str(func) for word in ("bmm", "matmul", "mm.default", "scaled_dot_product")):
+                tensors = [value for value in args if isinstance(value, torch.Tensor)]
+                output = result if isinstance(result, torch.Tensor) else next(
+                    (value for value in result if isinstance(value, torch.Tensor)), None)
+                attention_calls.append({
+                    "stage": stage,
+                    "layer": layer_stack[-1] if layer_stack else None,
+                    "operation": str(func),
+                    "inputs": [list(value.shape) for value in tensors],
+                    "result": list(output.shape) if output is not None else None,
+                })
+            return result
+
     try:
-        with torch.inference_mode():
+        with torch.inference_mode(), BatchMatmulProbe():
             session = capture.external_runtime_session()
             stage = "flow_denoise"
             flow = session.programs[1]
@@ -108,6 +138,7 @@ def main() -> None:
         },
         "distinct_mnk": [list(mnk) for mnk in geometries],
         "calls": calls,
+        "attention_calls": attention_calls,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2) + "\n")
