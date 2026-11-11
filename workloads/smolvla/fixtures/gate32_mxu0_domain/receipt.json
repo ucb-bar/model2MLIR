@@ -1,0 +1,70 @@
+{
+  "schema": "smolvla.atlas_gate_panel.v1",
+  "evidence": "pretrained_source_panel_torchao_codes_and_independent_pack_not_device_execution",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "seed": 0,
+  "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+  "full_mnk": [
+    50,
+    2048,
+    720
+  ],
+  "panel_mnk": [
+    32,
+    32,
+    32
+  ],
+  "activation_e8m0_code": 122,
+  "weight_e8m0_code": 116,
+  "initial_e8m0_codes": [
+    121,
+    115
+  ],
+  "target_domain": "mxu0_capped",
+  "mxu0_fp8_domain": {
+    "admitted": "0,8..119,136..247",
+    "all_activation_codes_admitted": true,
+    "all_weight_codes_admitted": true,
+    "invalid_activation_codes": [],
+    "invalid_weight_codes": []
+  },
+  "output_exponent": -16,
+  "quantized_full_output_shape": [
+    50,
+    2048
+  ],
+  "full_projection_drift_from_source": {
+    "mean_absolute": 0.016209829598665237,
+    "max_absolute": 0.09709028899669647,
+    "source_max_absolute": 3.908259391784668,
+    "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality"
+  },
+  "fp8_code_checks": "exact TorchAO-vs-independent ml_dtypes",
+  "ordered_bf16_reference": "one BF16 rounding after each ordered K update; target scale path unqualified",
+  "arrays": {
+    "activation_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450"
+    },
+    "weight_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "575f7f8f2b9d8857cc5944384e5ef8942f8816a6312990f8629f90691eda3ccc"
+    },
+    "expected_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "afca1cc6549bffc2c72f055dc0063d357d43af873a49a38dbf37fc7ad2ee2adb"
+    }
+  },
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "host_fallback": "none in the projection; stage-level RoPE remains explicit",
+  "ready_for_board": false
+}

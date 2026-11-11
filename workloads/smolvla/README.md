@@ -27,6 +27,23 @@ MXU scale placement and output must be checked against the pinned Atlas model
 before this fixture may run on the board. The full projection and layer remain
 unqualified in `first_cases.json`.
 
+The initial 121/115 codes produce FP8 bytes outside MXU0's capped input set
+over the complete source operands. They remain a separate MXU1 candidate.
+`export_atlas_gate_panel.py --target mxu0_capped` selects the first larger
+E8M0 codes whose complete activation and weight tensors contain only MXU0
+admitted bytes (`0`, `8..119`, `136..247`). The resulting
+[`gate32_mxu0_domain`](fixtures/gate32_mxu0_domain/receipt.json) candidate
+uses codes 122/116 and passes an independent byte comparison. Its target
+arithmetic and board result are still unqualified.
+
+For a connected layer, pack immutable pretrained weights once with Atlas
+TorchAO and retain their FP8 bytes and E8M0 scales as device parameters.
+Perform activation packing at the device contraction boundary, retain
+intermediate attention/MLP tensors on device, and keep VPU epilogues attached
+to their producers. Only RoPE preparation may use host numerical arithmetic;
+every host transfer is an explicit measured boundary. Neither panel recipe
+licenses host FP8 repacking or host arithmetic between device operations.
+
 smolVLA `VLAFlowMatching`: SmolVLM2-500M backbone + action expert (~0.45B params).
 Capture unit: one flow-matching `denoise_step` (prefix pass + one expert pass), with one camera.
 

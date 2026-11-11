@@ -16,6 +16,26 @@
   ],
   "activation_e8m0_code": 121,
   "weight_e8m0_code": 115,
+  "initial_e8m0_codes": [
+    121,
+    115
+  ],
+  "target_domain": "native",
+  "mxu0_fp8_domain": {
+    "admitted": "0,8..119,136..247",
+    "all_activation_codes_admitted": false,
+    "all_weight_codes_admitted": false,
+    "invalid_activation_codes": [
+      120,
+      121,
+      122,
+      248
+    ],
+    "invalid_weight_codes": [
+      120,
+      248
+    ]
+  },
   "output_exponent": -18,
   "quantized_full_output_shape": [
     50,
