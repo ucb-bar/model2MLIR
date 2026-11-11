@@ -52,6 +52,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--target", choices=("mxu0_capped", "mxu1_native"), default="mxu0_capped")
     parser.add_argument("--include-second-panel", action="store_true", help="export source K32:64 continuation")
+    parser.add_argument("--include-all-panels", action="store_true", help="export all 24 source K32 panels for one output tile")
     args = parser.parse_args()
     os.environ["M2M_SMOLVLA_PRETRAINED"] = "1"
     os.environ["M2M_SMOLVLA_SESSION"] = "e2e"
@@ -64,15 +65,21 @@ def main() -> None:
     if not isinstance(module, nn.Conv2d) or tuple(module.weight.shape) != (768, 3, 16, 16):
         raise ValueError("patch convolution source changed")
     observed: list[torch.Tensor] = []
+    observed_output: list[torch.Tensor] = []
     handle = module.register_forward_pre_hook(lambda _mod, inputs: observed.append(inputs[0].detach().cpu().clone()))
+    output_handle = module.register_forward_hook(
+        lambda _mod, _inputs, output: observed_output.append(output.detach().cpu().clone()))
     try:
         with torch.inference_mode():
             capture.model.embed_prefix(list(capture.inputs[:1]), list(capture.inputs[1:2]),
                                        capture.inputs[2], capture.inputs[3], state=capture.inputs[4])
     finally:
         handle.remove()
+        output_handle.remove()
     if len(observed) != 1 or tuple(observed[0].shape) != (1, 3, 512, 512):
         raise ValueError(f"unexpected patch input: {[tuple(x.shape) for x in observed]}")
+    if len(observed_output) != 1 or tuple(observed_output[0].shape) != (1, 768, 32, 32):
+        raise ValueError("unexpected patch convolution source output")
     image = observed[0]
     flat = torch.nn.functional.unfold(image, kernel_size=16, stride=16).squeeze(0).T.contiguous()
     weight = module.weight.detach().reshape(768, 768).float().contiguous()
@@ -139,6 +146,44 @@ def main() -> None:
         data.update(second_activation_fp8=a2, second_weight_fp8=w2,
                     second_source_activation_bf16_words=a2_bf16, second_image_strip_bf16_words=strip2,
                     expected_k64_bf16_words=np.asarray(acc64, dtype=ml_dtypes.bfloat16).view(np.uint16).copy())
+    full_drift = None
+    if args.include_all_panels:
+        source_panels = flat[:32, :].reshape(32, 24, 32).permute(1, 0, 2).contiguous()
+        packed_panels = atlas_fp8pack_tensor(source_panels, a_code).contiguous().view(torch.uint8).numpy().copy()
+        packed_weights = wrapper.proj.weight_fp8[:32, :].reshape(32, 24, 32).permute(1, 0, 2)
+        weight_panels = packed_weights.contiguous().view(torch.uint8).numpy().copy()
+        source_words = source_panels.to(torch.bfloat16).contiguous().view(torch.uint16).numpy().copy()
+        source_strip = image[0, :, :16, :].to(torch.bfloat16).contiguous().view(torch.uint16).numpy().copy()
+        if not np.array_equal(packed_panels, independent_pack(source_panels.numpy(), a_code)) or not np.array_equal(
+            weight_panels, independent_pack(weight[:32, :].reshape(32, 24, 32).permute(1, 0, 2).numpy(), w_code)
+        ):
+            raise AssertionError("full tile TorchAO packing differs from independent E4M3")
+        for panel in range(24):
+            channel, row = divmod(panel, 8)
+            strip_pair = source_strip[channel, row * 2:row * 2 + 2, :]
+            if not np.array_equal(strip_pair.reshape(2, 32, 16).transpose(1, 0, 2).reshape(32, 32),
+                                  source_words[panel]):
+                raise AssertionError(f"full tile panel {panel} differs from raw image strip")
+        a_all = packed_panels.reshape(24, 32, 32).view(ml_dtypes.float8_e4m3fn).astype(np.float32)
+        w_all = weight_panels.reshape(24, 32, 32).view(ml_dtypes.float8_e4m3fn).astype(np.float32)
+        acc = np.zeros((32, 32), dtype=np.float32)
+        factor = np.float32(2.0 ** (a_code + w_code - 254))
+        for panel in range(24):
+            for k in range(32):
+                acc = np.asarray(acc + np.outer(a_all[panel, :, k], w_all[panel, :, k]) * factor,
+                                 dtype=ml_dtypes.bfloat16).astype(np.float32)
+        bias_float = bias.view(ml_dtypes.bfloat16).astype(np.float32)
+        bias_matrix = np.broadcast_to(bias, (32, 32)).copy()
+        biased = np.asarray(acc + bias_float[None, :], dtype=ml_dtypes.bfloat16).view(np.uint16).copy()
+        source_output = observed_output[0][0, :32, 0, :].T.contiguous().numpy().copy()
+        delta = np.abs(biased.view(ml_dtypes.bfloat16).astype(np.float32) - source_output)
+        full_drift = {"mean_absolute": float(delta.mean()), "max_absolute": float(delta.max()),
+                      "source_max_absolute": float(np.abs(source_output).max())}
+        data.update(full_image_strip_bf16_words=source_strip, full_activation_bf16_words=source_words,
+                    full_activation_fp8=packed_panels, full_weight_fp8=weight_panels,
+                    bias_broadcast_bf16_words=bias_matrix,
+                    expected_k768_bf16_words=np.asarray(acc, dtype=ml_dtypes.bfloat16).view(np.uint16).copy(),
+                    expected_biased_bf16_words=biased, source_conv_f32=source_output)
     np.savez(fixture, **data)
     arrays = {name: {"shape": list(value.shape), "sha256": digest(value.tobytes())}
               for name, value in data.items()}
@@ -151,13 +196,16 @@ def main() -> None:
         "panel_mnk": [32, 32, 32], "panel_patch_indices": [0, 32], "panel_filter_indices": [0, 32],
         "panel_flat_kernel_indices": [0, 32], "patch_extraction": "source CPU fixture only; device gather unresolved",
         "second_panel_flat_kernel_indices": [32, 64] if args.include_second_panel else None,
+        "all_panel_flat_kernel_indices": [0, 768] if args.include_all_panels else None,
         "bias_policy": "source bias retained in fixture; add after all 24 K panels, not this partial sum",
         "activation_e8m0_code": a_code, "weight_e8m0_code": w_code,
         "restoration_exponent": a_code + w_code - 254,
         "target_domain": args.target,
         "torchao_policy": "AtlasE8M0Linear applied to source Conv2d's exact flattened weights",
         "fp8_code_checks": "exact TorchAO-vs-independent ml_dtypes",
-        "ordered_bf16_reference": "one BF16 rounding per K update; independently checked by npu_model",
+        "ordered_bf16_reference": "ordinary BF16 RNE after each K update; diagnostic reference, not the MXU0 custom-FMA RTL oracle",
+        "full_tile_drift_from_source": full_drift,
+        "full_tile_drift_policy": "ordinary BF16 RNE diagnostic; npu_model receipt measures exact RTL separately",
         "arrays": arrays, "fixture_sha256": digest(fixture.read_bytes()),
         "status": "partial_convolution_matrix_panel_not_full_conv_not_device_execution",
     }
