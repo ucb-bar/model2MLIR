@@ -1,5 +1,22 @@
 # smolVLA (lerobot)
 
+## Pretrained Atlas shape evidence
+
+`probe_geometry.py` executes one prefix and one flow step from the pinned
+pretrained `lerobot/smolvla_base` checkpoint with seed 0. It records each
+Linear/Conv2d geometry, module boundary, input hash, and observed attention
+call. `make_first_cases.py` combines that receipt with a three-stage
+model2MLIR session bundle to select the small committed
+[`first_cases.json`](first_cases.json) inventory. The inventory includes
+the patch convolution, expert projection, QK/PV attention, and vision layer 0.
+It records graph operators from the unquantized capture and does not claim
+Atlas quantization, compilation, or board execution.
+
+Use a task-local `HF_HOME` and pass the geometry and session paths explicitly.
+The checkpoint revision and both model-file hashes are recorded in the
+manifest. Regenerate the manifest when source code, checkpoint, inputs, or
+capture changes; the generator checks that its selected shapes are present.
+
 smolVLA `VLAFlowMatching`: SmolVLM2-500M backbone + action expert (~0.45B params).
 Capture unit: one flow-matching `denoise_step` (prefix pass + one expert pass), with one camera.
 
