@@ -69,6 +69,7 @@ def main() -> None:
     parser.add_argument("--geometry", type=Path, required=True)
     parser.add_argument("--session", type=Path, required=True)
     parser.add_argument("--gate-panel-receipt", type=Path)
+    parser.add_argument("--gate-mxu0-receipt", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     geometry = json.loads(args.geometry.read_text())
@@ -164,6 +165,25 @@ def main() -> None:
             "weight_e8m0_code": panel["weight_e8m0_code"],
             "fp8_codes": "TorchAO exact versus independent ml_dtypes pack",
             "format_only_full_projection_drift": panel.get("full_projection_drift_from_source"),
+            "target_mxu_scale_and_output": "not yet qualified",
+        }
+    if args.gate_mxu0_receipt:
+        panel = json.loads(args.gate_mxu0_receipt.read_text())
+        domain = panel.get("mxu0_fp8_domain", {})
+        if (panel["schema"] != "smolvla.atlas_gate_panel.v1"
+                or panel["source_module"] != expert + ".mlp.gate_proj"
+                or panel["target_domain"] != "mxu0_capped"
+                or not domain.get("all_activation_codes_admitted")
+                or not domain.get("all_weight_codes_admitted")):
+            raise ValueError("MXU0 panel receipt does not prove the capped FP8 domain")
+        result["first_cases"][0]["quantization_boundary"]["mxu0_domain_panel"] = {
+            "fixture": "fixtures/gate32_mxu0_domain/panel.npz",
+            "receipt": "fixtures/gate32_mxu0_domain/receipt.json",
+            "fixture_sha256": panel["fixture_sha256"],
+            "activation_e8m0_code": panel["activation_e8m0_code"],
+            "weight_e8m0_code": panel["weight_e8m0_code"],
+            "full_fp8_codes_in_domain": True,
+            "format_only_full_projection_drift": panel["full_projection_drift_from_source"],
             "target_mxu_scale_and_output": "not yet qualified",
         }
     args.out.parent.mkdir(parents=True, exist_ok=True)

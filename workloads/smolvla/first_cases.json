@@ -398,6 +398,21 @@
             "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality"
           },
           "target_mxu_scale_and_output": "not yet qualified"
+        },
+        "mxu0_domain_panel": {
+          "fixture": "fixtures/gate32_mxu0_domain/panel.npz",
+          "receipt": "fixtures/gate32_mxu0_domain/receipt.json",
+          "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+          "activation_e8m0_code": 122,
+          "weight_e8m0_code": 116,
+          "full_fp8_codes_in_domain": true,
+          "format_only_full_projection_drift": {
+            "mean_absolute": 0.016209829598665237,
+            "max_absolute": 0.09709028899669647,
+            "source_max_absolute": 3.908259391784668,
+            "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality"
+          },
+          "target_mxu_scale_and_output": "not yet qualified"
         }
       }
     },

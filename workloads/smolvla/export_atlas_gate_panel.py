@@ -46,11 +46,18 @@ def sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def mxu0_invalid_codes(packed: torch.Tensor) -> list[int]:
+    admitted = {0, *range(8, 120), *range(136, 248)}
+    return sorted(int(code) for code in torch.unique(packed.contiguous().view(torch.uint8))
+                  if int(code) not in admitted)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--target", choices=("native", "mxu0_capped"), default="native")
     args = parser.parse_args()
     os.environ["M2M_SMOLVLA_PRETRAINED"] = "1"
     os.environ["M2M_SMOLVLA_SESSION"] = "e2e"
@@ -80,6 +87,16 @@ def main() -> None:
     weight = module.weight.detach().cpu().float()
     activation_code = initial_scale(float(activation.abs().max()))
     weight_code = initial_scale(float(weight.abs().max()))
+    initial_codes = [activation_code, weight_code]
+    if args.target == "mxu0_capped":
+        while mxu0_invalid_codes(atlas_fp8pack_tensor(activation, activation_code)):
+            activation_code += 1
+            if activation_code > 159:
+                raise ValueError("No MXU0-admitted activation E8M0 code")
+        while mxu0_invalid_codes(atlas_fp8pack_tensor(weight, weight_code)):
+            weight_code += 1
+            if weight_code > 159:
+                raise ValueError("No MXU0-admitted weight E8M0 code")
 
     wrapper = nn.Module()
     wrapper.proj = module
@@ -98,6 +115,10 @@ def main() -> None:
     expected_w = independent_pack(source_w, weight_code)
     if not np.array_equal(a, expected_a) or not np.array_equal(w, expected_w):
         raise AssertionError("TorchAO FP8 codes differ from independent ml_dtypes pack")
+    invalid_activation = mxu0_invalid_codes(packed_activation)
+    invalid_weight = mxu0_invalid_codes(wrapper.proj.weight_fp8)
+    if args.target == "mxu0_capped" and (invalid_activation or invalid_weight):
+        raise AssertionError("Selected MXU0 codes still contain unadmitted FP8 bytes")
     source_output = source_outputs[0].reshape(50, 2048).float()
     delta = (quantized_output.float() - source_output).abs()
 
@@ -128,6 +149,15 @@ def main() -> None:
         "panel_mnk": [32, 32, 32],
         "activation_e8m0_code": activation_code,
         "weight_e8m0_code": weight_code,
+        "initial_e8m0_codes": initial_codes,
+        "target_domain": args.target,
+        "mxu0_fp8_domain": {
+            "admitted": "0,8..119,136..247",
+            "all_activation_codes_admitted": not invalid_activation,
+            "all_weight_codes_admitted": not invalid_weight,
+            "invalid_activation_codes": invalid_activation,
+            "invalid_weight_codes": invalid_weight,
+        },
         "output_exponent": exponent,
         "quantized_full_output_shape": list(quantized_output.shape),
         "full_projection_drift_from_source": {
