@@ -1,0 +1,70 @@
+{
+  "schema": "smolvla.atlas_expert_full_activation.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "seed": 0,
+  "source_session": "e2e flow program 1",
+  "source_input_origin": "new seeded synthetic model-ready input; source tensors are a separate capture from earlier fixtures",
+  "capture_environment": {
+    "torch": "2.10.0+cu128",
+    "lerobot": "0.4.4",
+    "transformers": "4.57.6"
+  },
+  "source_relation": "gate and up inputs byte-identical; down input equals source SiLU(gate output)*up output exactly",
+  "m_rows": 50,
+  "gate_up_k": 720,
+  "gate_up_n": 2048,
+  "down_n": 720,
+  "previous_capture_comparison": {
+    "first_m32_activation_equal": false,
+    "first_m32_activation_word_mismatches": 13841,
+    "first_m32_source_outputs_equal": {
+      "gate": false,
+      "up": false,
+      "down_n32": false
+    }
+  },
+  "arrays": {
+    "source_activation_bf16_words": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "uint16",
+      "sha256": "371ddfb74ce0acab916324d0d4b0516b6d0b9f8ec80d1356c8fcea1c10700261"
+    },
+    "source_gate_output_float32": {
+      "shape": [
+        50,
+        2048
+      ],
+      "dtype": "float32",
+      "sha256": "08a61a774e8d6f901df6b46adce6c93cc08d36cb70dcb384602ccb6bb76b1c67"
+    },
+    "source_up_output_float32": {
+      "shape": [
+        50,
+        2048
+      ],
+      "dtype": "float32",
+      "sha256": "cbe5f4913bd7da34ffcc12d3df307f7a3f783ae81b92614e2408230c801d29e4"
+    },
+    "source_down_input_float32": {
+      "shape": [
+        50,
+        2048
+      ],
+      "dtype": "float32",
+      "sha256": "93067340e1fea19e7e21250a12bded202c8beb89fea5fdc8c7e33b4dacba634e"
+    },
+    "source_down_output_float32": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "float32",
+      "sha256": "789b9595493957b20768bb37b69781530187c84a8f66bd7dd8893bfdf3e472cd"
+    }
+  },
+  "fixture_sha256": "824b4770d1bd70943560c95a50509090f728b5a088c3bbf4af38b07989894047"
+}
