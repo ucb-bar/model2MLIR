@@ -51,6 +51,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--target", choices=("mxu0_capped", "mxu1_native"), default="mxu0_capped")
+    parser.add_argument("--include-second-panel", action="store_true", help="export source K32:64 continuation")
     args = parser.parse_args()
     os.environ["M2M_SMOLVLA_PRETRAINED"] = "1"
     os.environ["M2M_SMOLVLA_SESSION"] = "e2e"
@@ -115,13 +116,32 @@ def main() -> None:
     expected = np.asarray(partial, dtype=ml_dtypes.bfloat16).view(np.uint16).copy()
     args.out.mkdir(parents=True, exist_ok=False)
     fixture = args.out / "panel.npz"
-    np.savez(fixture, activation_fp8=a, weight_fp8=w, source_activation_bf16_words=a_bf16,
-             source_weight_bf16_words=w_bf16, image_strip_bf16_words=strip, bias_bf16_words=bias,
-             expected_bf16_words=expected)
-    arrays = {name: {"shape": list(value.shape), "sha256": digest(value.tobytes())} for name, value in
-              (("activation_fp8", a), ("weight_fp8", w), ("source_activation_bf16_words", a_bf16),
-               ("source_weight_bf16_words", w_bf16), ("image_strip_bf16_words", strip),
-               ("bias_bf16_words", bias), ("expected_bf16_words", expected))}
+    data = dict(activation_fp8=a, weight_fp8=w, source_activation_bf16_words=a_bf16,
+                source_weight_bf16_words=w_bf16, image_strip_bf16_words=strip, bias_bf16_words=bias,
+                expected_bf16_words=expected)
+    if args.include_second_panel:
+        a2_source, w2_source = flat[:32, 32:64].float(), weight[:32, 32:64]
+        a2 = atlas_fp8pack_tensor(a2_source, a_code).contiguous().view(torch.uint8).numpy().copy()
+        w2 = wrapper.proj.weight_fp8[:32, 32:64].contiguous().view(torch.uint8).numpy().copy()
+        a2_bf16 = a2_source.to(torch.bfloat16).contiguous().view(torch.uint16).numpy().copy()
+        strip2 = image[0, 0, 2:4, :].to(torch.bfloat16).contiguous().view(torch.uint16).numpy().copy()
+        if not np.array_equal(a2, independent_pack(a2_source.numpy(), a_code)) or not np.array_equal(
+            w2, independent_pack(w2_source.numpy(), w_code)
+        ) or not np.array_equal(strip2.reshape(2, 32, 16).transpose(1, 0, 2).reshape(32, 32), a2_bf16):
+            raise AssertionError("second K panel differs from source or independent pack")
+        a64 = np.concatenate((a, a2), axis=1).view(ml_dtypes.float8_e4m3fn).astype(np.float32)
+        w64 = np.concatenate((w, w2), axis=1).view(ml_dtypes.float8_e4m3fn).astype(np.float32)
+        acc64 = np.zeros((32, 32), dtype=np.float32)
+        for k in range(64):
+            acc64 = np.asarray(acc64 + np.outer(a64[:, k], w64[:, k])
+                               * np.float32(2.0 ** (a_code + w_code - 254)),
+                               dtype=ml_dtypes.bfloat16).astype(np.float32)
+        data.update(second_activation_fp8=a2, second_weight_fp8=w2,
+                    second_source_activation_bf16_words=a2_bf16, second_image_strip_bf16_words=strip2,
+                    expected_k64_bf16_words=np.asarray(acc64, dtype=ml_dtypes.bfloat16).view(np.uint16).copy())
+    np.savez(fixture, **data)
+    arrays = {name: {"shape": list(value.shape), "sha256": digest(value.tobytes())}
+              for name, value in data.items()}
     receipt = {
         "schema": "smolvla.atlas_patch_panel.v1", "checkpoint": CHECKPOINT, "seed": args.seed,
         "source_input_kind": "seeded_synthetic_model_ready_image",
@@ -130,6 +150,7 @@ def main() -> None:
         "source_module": MODULE, "source_input_shape": list(image.shape), "full_mnk": [1024, 768, 768],
         "panel_mnk": [32, 32, 32], "panel_patch_indices": [0, 32], "panel_filter_indices": [0, 32],
         "panel_flat_kernel_indices": [0, 32], "patch_extraction": "source CPU fixture only; device gather unresolved",
+        "second_panel_flat_kernel_indices": [32, 64] if args.include_second_panel else None,
         "bias_policy": "source bias retained in fixture; add after all 24 K panels, not this partial sum",
         "activation_e8m0_code": a_code, "weight_e8m0_code": w_code,
         "restoration_exponent": a_code + w_code - 254,
