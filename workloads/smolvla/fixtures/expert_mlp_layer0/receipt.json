@@ -1,0 +1,67 @@
+{
+  "schema": "smolvla.atlas_expert_mlp_layer0.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_relation": "down input equals source SiLU(gate output) * up output exactly",
+  "source_relation_max_difference": 0.0,
+  "source_gate_output_range": [
+    -3.908259391784668,
+    2.484638214111328
+  ],
+  "source_up_output_range": [
+    -2.154099464416504,
+    2.8914096355438232
+  ],
+  "device_resident_mlp_connected": false,
+  "modules": {
+    "up_proj": {
+      "fixture_sha256": "afbcf813408e7bb42cf09cf710f883c69e3a02afe7825b479e43e22f31b55abb",
+      "full_mnk": [
+        50,
+        2048,
+        720
+      ],
+      "tile_mnk": [
+        32,
+        32,
+        720
+      ],
+      "k_panels": 23,
+      "initial_e8m0_codes": [
+        121,
+        115
+      ],
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 116,
+      "bias_present": false,
+      "torchao_full_projection_drift": {
+        "mean_absolute": 0.01595405302941799,
+        "max_absolute": 0.08484852313995361
+      }
+    },
+    "down_proj": {
+      "fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
+      "full_mnk": [
+        50,
+        720,
+        2048
+      ],
+      "tile_mnk": [
+        32,
+        32,
+        2048
+      ],
+      "k_panels": 64,
+      "initial_e8m0_codes": [
+        121,
+        115
+      ],
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 116,
+      "bias_present": false,
+      "torchao_full_projection_drift": {
+        "mean_absolute": 0.003952746745198965,
+        "max_absolute": 0.023732811212539673
+      }
+    }
+  }
+}
