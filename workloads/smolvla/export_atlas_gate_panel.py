@@ -61,8 +61,11 @@ def main() -> None:
     if not isinstance(module, nn.Linear):
         raise TypeError("Selected gate is not Linear")
     observed: list[torch.Tensor] = []
+    source_outputs: list[torch.Tensor] = []
     handle = module.register_forward_pre_hook(
         lambda _module, inputs: observed.append(inputs[0].detach().cpu().clone()))
+    output_handle = module.register_forward_hook(
+        lambda _module, _inputs, output: source_outputs.append(output.detach().cpu().clone()))
     try:
         with torch.inference_mode():
             session = capture.external_runtime_session()
@@ -70,7 +73,8 @@ def main() -> None:
             flow.module(*flow.inputs)
     finally:
         handle.remove()
-    if len(observed) != 1 or tuple(observed[0].shape) != (1, 50, 720):
+        output_handle.remove()
+    if len(observed) != 1 or len(source_outputs) != 1 or tuple(observed[0].shape) != (1, 50, 720):
         raise ValueError(f"Unexpected gate activation observations: {[tuple(x.shape) for x in observed]}")
     activation = observed[0].reshape(50, 720).float()
     weight = module.weight.detach().cpu().float()
@@ -94,6 +98,8 @@ def main() -> None:
     expected_w = independent_pack(source_w, weight_code)
     if not np.array_equal(a, expected_a) or not np.array_equal(w, expected_w):
         raise AssertionError("TorchAO FP8 codes differ from independent ml_dtypes pack")
+    source_output = source_outputs[0].reshape(50, 2048).float()
+    delta = (quantized_output.float() - source_output).abs()
 
     # This reference specifies an ordered 32-wide dot with BF16 rounding after
     # each K update. The compiler must still qualify its exact MXU scale path.
@@ -124,6 +130,12 @@ def main() -> None:
         "weight_e8m0_code": weight_code,
         "output_exponent": exponent,
         "quantized_full_output_shape": list(quantized_output.shape),
+        "full_projection_drift_from_source": {
+            "mean_absolute": float(delta.mean()),
+            "max_absolute": float(delta.max()),
+            "source_max_absolute": float(source_output.abs().max()),
+            "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality",
+        },
         "fp8_code_checks": "exact TorchAO-vs-independent ml_dtypes",
         "ordered_bf16_reference": "one BF16 rounding after each ordered K update; target scale path unqualified",
         "arrays": {name: {"shape": list(array.shape), "sha256": sha(array.tobytes())}

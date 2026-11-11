@@ -21,6 +21,12 @@
     50,
     2048
   ],
+  "full_projection_drift_from_source": {
+    "mean_absolute": 0.01620982587337494,
+    "max_absolute": 0.09709028899669647,
+    "source_max_absolute": 3.908259391784668,
+    "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality"
+  },
   "fp8_code_checks": "exact TorchAO-vs-independent ml_dtypes",
   "ordered_bf16_reference": "one BF16 rounding after each ordered K update; target scale path unqualified",
   "arrays": {
