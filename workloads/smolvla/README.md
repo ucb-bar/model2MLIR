@@ -57,6 +57,15 @@ attention layer, accumulation order, softmax lowering, or device accuracy.
 For a connected device test, keep QK, scale, mask, softmax, and PV resident on
 Atlas, and compare against a reference for the exact key-selection policy.
 
+`export_atlas_patch_panel.py` captures the pretrained vision patch embedding's
+flattened Conv2d weight and a seeded model-ready image. Its
+[`patch32_mxu0`](fixtures/patch32_mxu0/receipt.json) fixture contains the first
+32 patches, 32 filters, and 32 of 768 reduction elements, with TorchAO E4M3
+weight code 116 and activation code 120. The exact two-row BF16 image strip
+and source bias are retained so a device gather and post-reduction epilogue
+can be qualified later. The fixture gathers its patch panel offline; it is a
+partial contraction test, not a device-resident Conv2d implementation.
+
 For a connected layer, pack immutable pretrained weights once with Atlas
 TorchAO and retain their FP8 bytes and E8M0 scales as device parameters.
 Perform activation packing at the device contraction boundary, retain
