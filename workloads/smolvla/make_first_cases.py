@@ -163,6 +163,7 @@ def main() -> None:
             "activation_e8m0_code": panel["activation_e8m0_code"],
             "weight_e8m0_code": panel["weight_e8m0_code"],
             "fp8_codes": "TorchAO exact versus independent ml_dtypes pack",
+            "format_only_full_projection_drift": panel.get("full_projection_drift_from_source"),
             "target_mxu_scale_and_output": "not yet qualified",
         }
     args.out.parent.mkdir(parents=True, exist_ok=True)

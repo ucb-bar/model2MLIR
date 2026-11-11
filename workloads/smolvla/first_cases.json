@@ -391,6 +391,12 @@
           "activation_e8m0_code": 121,
           "weight_e8m0_code": 115,
           "fp8_codes": "TorchAO exact versus independent ml_dtypes pack",
+          "format_only_full_projection_drift": {
+            "mean_absolute": 0.01620982587337494,
+            "max_absolute": 0.09709028899669647,
+            "source_max_absolute": 3.908259391784668,
+            "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality"
+          },
           "target_mxu_scale_and_output": "not yet qualified"
         }
       }
