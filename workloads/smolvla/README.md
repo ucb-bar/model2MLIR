@@ -17,6 +17,16 @@ The checkpoint revision and both model-file hashes are recorded in the
 manifest. Regenerate the manifest when source code, checkpoint, inputs, or
 capture changes; the generator checks that its selected shapes are present.
 
+`export_atlas_gate_panel.py` uses the Atlas TorchAO `AtlasE8M0Linear` transform
+on the captured expert layer-0 gate projection. It emits a committed 32×32×32
+[`panel.npz`](fixtures/gate32/panel.npz) and
+[`receipt.json`](fixtures/gate32/receipt.json). The FP8 operand codes match an
+independent `ml_dtypes` implementation exactly at E8M0 codes 121/115. The
+included ordered BF16 result is a candidate arithmetic reference: the exact
+MXU scale placement and output must be checked against the pinned Atlas model
+before this fixture may run on the board. The full projection and layer remain
+unqualified in `first_cases.json`.
+
 smolVLA `VLAFlowMatching`: SmolVLM2-500M backbone + action expert (~0.45B params).
 Capture unit: one flow-matching `denoise_step` (prefix pass + one expert pass), with one camera.
 

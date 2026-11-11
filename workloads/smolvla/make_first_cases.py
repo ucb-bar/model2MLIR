@@ -68,6 +68,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--geometry", type=Path, required=True)
     parser.add_argument("--session", type=Path, required=True)
+    parser.add_argument("--gate-panel-receipt", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     geometry = json.loads(args.geometry.read_text())
@@ -149,6 +150,21 @@ def main() -> None:
     result["first_cases"][2]["quantization_boundary"]["diagnostic_host_layout"] = (
         "one preflattened patch panel is a diagnostic; full convolution must include patch extraction and bias"
     )
+    if args.gate_panel_receipt:
+        panel = json.loads(args.gate_panel_receipt.read_text())
+        if (panel["schema"] != "smolvla.atlas_gate_panel.v1"
+                or panel["source_module"] != expert + ".mlp.gate_proj"
+                or panel["panel_mnk"] != [32, 32, 32]):
+            raise ValueError("Gate panel receipt does not match selected source case")
+        result["first_cases"][0]["quantization_boundary"]["qualified_panel"] = {
+            "fixture": "fixtures/gate32/panel.npz",
+            "receipt": "fixtures/gate32/receipt.json",
+            "fixture_sha256": panel["fixture_sha256"],
+            "activation_e8m0_code": panel["activation_e8m0_code"],
+            "weight_e8m0_code": panel["weight_e8m0_code"],
+            "fp8_codes": "TorchAO exact versus independent ml_dtypes pack",
+            "target_mxu_scale_and_output": "not yet qualified",
+        }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2) + "\n")
     print(args.out, len(result["first_cases"]), "cases")

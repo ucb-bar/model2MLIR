@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from collections import Counter
 from pathlib import Path
@@ -28,6 +29,15 @@ def tensor_info(value: torch.Tensor) -> dict:
         "dtype": str(value.dtype),
         "sha256": hashlib.sha256(raw).hexdigest(),
     }
+
+
+def initial_e8m0_code(max_magnitude: float) -> int:
+    """Smallest scale code that avoids E4M3 overflow for this one observation."""
+    if not math.isfinite(max_magnitude) or max_magnitude < 0:
+        raise ValueError("Scale observation must be finite and nonnegative")
+    if max_magnitude == 0:
+        return 127
+    return max(95, min(159, math.ceil(127 + math.log2(max_magnitude / 448.0))))
 
 
 def main() -> None:
@@ -68,6 +78,15 @@ def main() -> None:
             row["mnk"] = [first.numel() // first.shape[-1],
                           module.out_features, module.in_features]
             row["weight_dtype"] = str(module.weight.dtype)
+            activation_max = float(first.detach().abs().max())
+            weight_max = float(module.weight.detach().abs().max())
+            row["initial_e8m0_codes"] = {
+                "activation": initial_e8m0_code(activation_max),
+                "weight": initial_e8m0_code(weight_max),
+                "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+                "activation_amax": activation_max,
+                "weight_amax": weight_max,
+            }
         elif isinstance(module, nn.Conv2d):
             if out is None:
                 raise RuntimeError("Conv2d output is not a tensor")
