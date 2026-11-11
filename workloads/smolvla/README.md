@@ -36,6 +36,26 @@ admitted bytes (`0`, `8..119`, `136..247`). The resulting
 uses codes 122/116 and passes an independent byte comparison. Its target
 arithmetic and board result are still unqualified.
 
+`export_atlas_attention_panel.py` also captures the first expert QK and PV
+matmul operands from the same seeded pretrained flow step. Its committed
+[`attention32_mxu0_domain`](fixtures/attention32_mxu0_domain/receipt.json)
+fixture contains a 32×32×32 head-0 panel for each operation. Arrays named
+`qk_lhs_fp8`/`qk_rhs_fp8` and `pv_lhs_fp8`/`pv_rhs_fp8` are row-major E4M3FN
+bytes; each RHS is already in K×N matmul order. The receipt supplies E8M0
+codes, raw source tensor hashes, FP32 source partial products, FP32
+format-only products, and their errors. The generator uses Atlas's TorchAO
+FP8 pack and independently checks each byte against `ml_dtypes`; it checks
+MXU0 admission over the complete selected head-0 operands.
+
+Each panel contains only the first 32 terms of its original reduction. QK's
+full reduction has width 64; PV's has width 163. PV's left operand comes from
+the pretrained model's full-key softmax, so a new 32-key softmax on Atlas will
+produce different probabilities. These arrays support separate contraction
+bringup and an honest source comparison; they do not establish a connected
+attention layer, accumulation order, softmax lowering, or device accuracy.
+For a connected device test, keep QK, scale, mask, softmax, and PV resident on
+Atlas, and compare against a reference for the exact key-selection policy.
+
 For a connected layer, pack immutable pretrained weights once with Atlas
 TorchAO and retain their FP8 bytes and E8M0 scales as device parameters.
 Perform activation packing at the device contraction boundary, retain
