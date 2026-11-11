@@ -6,6 +6,9 @@ pinned complete SmolVLA checkpoint. The head has 50 queries, 163 keys and
 V, scaled source scores, source PV output, a 50×163 Boolean mask, BF16 words,
 and TorchAO-compatible Atlas E4M3 bytes. The E8M0 codes are Q/K/V 121 and
 P 117. The mask enables 6,925 of 8,150 query/key positions.
+For this first flow step, query row `q` enables exactly key columns
+`0..(113+q)`; the exporter stores all 8,150 Boolean entries rather than
+assuming that pattern for other inputs or steps.
 
 The exporter asserts that the captured QK and mask reproduce the captured
 PV probability input exactly after the source BF16 cast, and that the
