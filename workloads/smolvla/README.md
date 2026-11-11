@@ -33,8 +33,9 @@ over the complete source operands. They remain a separate MXU1 candidate.
 E8M0 codes whose complete activation and weight tensors contain only MXU0
 admitted bytes (`0`, `8..119`, `136..247`). The resulting
 [`gate32_mxu0_domain`](fixtures/gate32_mxu0_domain/receipt.json) candidate
-uses codes 122/116 and passes an independent byte comparison. Its target
-arithmetic and board result are still unqualified.
+uses codes 122/116 and passes an independent byte comparison. The corresponding
+Merlin/Atlas-MLIR gate-tile programs have separate model and SoC board receipts;
+this frontend fixture alone does not qualify a full projection or layer.
 
 `export_atlas_attention_panel.py` also captures the first expert QK and PV
 matmul operands from the same seeded pretrained flow step. Its committed
