@@ -22,6 +22,9 @@ VISION_MODULES = {
     "q_proj": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj",
     "fc1": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc1",
 }
+LANGUAGE_MODULES = {
+    "language_q": "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.q_proj",
+}
 EXPERT_Q_MODULES = {"expert_q": "vlm_with_expert.lm_expert.layers.0.self_attn.q_proj"}
 EXPERT_QKV_MODULES = {
     **EXPERT_Q_MODULES,
@@ -31,6 +34,7 @@ EXPERT_QKV_MODULES = {
 SHAPES = {
     "q_proj": (1024, 768, 768),
     "fc1": (1024, 3072, 768),
+    "language_q": (113, 960, 960),
     "expert_q": (50, 960, 720),
     "expert_k": (50, 320, 720),
     "expert_v": (50, 320, 720),
@@ -121,7 +125,7 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument(
         "--scope",
-        choices=("vision_layer0", "expert_q", "expert_qkv_attention"),
+        choices=("vision_layer0", "language_layer0", "expert_q", "expert_qkv_attention"),
         default="vision_layer0",
     )
     args = parser.parse_args()
@@ -175,6 +179,8 @@ def main() -> None:
     requested_modules = (
         VISION_MODULES
         if args.scope == "vision_layer0"
+        else LANGUAGE_MODULES
+        if args.scope == "language_layer0"
         else EXPERT_Q_MODULES
         if args.scope == "expert_q"
         else EXPERT_QKV_MODULES
@@ -213,7 +219,7 @@ def main() -> None:
             try:
                 first_flow = (
                     flow_program.module(*flow_program.inputs)[0]
-                    if args.scope != "vision_layer0"
+                    if args.scope not in ("vision_layer0", "language_layer0")
                     else None
                 )
             finally:
@@ -229,7 +235,7 @@ def main() -> None:
             )
         if not np.array_equal(prefix_cache.numpy(), saved_flow["in1"]):
             raise ValueError("replayed quantized prefix KV differs from captured stage")
-        if args.scope != "vision_layer0":
+        if args.scope not in ("vision_layer0", "language_layer0"):
             for index, value in enumerate(flow_program.inputs):
                 if not np.array_equal(value.numpy(), saved_flow[f"in{index}"]):
                     raise ValueError(
@@ -351,6 +357,7 @@ def main() -> None:
     args.out.mkdir(parents=True)
     fixture_name = {
         "vision_layer0": "vision_layer0.npz",
+        "language_layer0": "language_layer0.npz",
         "expert_q": "expert_q.npz",
         "expert_qkv_attention": "expert_qkv_attention.npz",
     }[args.scope]
@@ -359,11 +366,13 @@ def main() -> None:
     receipt = {
         "schema": "smolvla.atlas_quantized_chain_vision_layer0.v1"
         if args.scope == "vision_layer0"
+        else "smolvla.atlas_quantized_chain_language_layer0.v1"
+        if args.scope == "language_layer0"
         else "smolvla.atlas_quantized_chain_expert_q.v1"
         if args.scope == "expert_q"
         else "smolvla.atlas_quantized_chain_expert_qkv_attention.v1",
         "evidence": "source_values_from_pinned_302_linear_torchao_prefix_replay_not_atlas_execution"
-        if args.scope == "vision_layer0"
+        if args.scope in ("vision_layer0", "language_layer0")
         else "source_values_from_pinned_302_linear_torchao_first_flow_replay_not_atlas_execution",
         "checkpoint": f"{_MODEL_ID}@{_MODEL_REVISION}",
         "quantization_id": plan["quantization_id"],
