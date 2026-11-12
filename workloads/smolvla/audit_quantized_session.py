@@ -218,7 +218,7 @@ def compare_native(source: dict, native_path: Path, stage: str) -> dict:
                           "source_graph": expected[site]["source_graph"]}
     return {
         "schema": "smolvla.atlas_torchao_302_native_compare.v1",
-        "source_audit_sha256": digest(json.dumps(source, sort_keys=True, separators=(",", ":")).encode()),
+        "source_audit_sha256": digest((json.dumps(source, indent=2, sort_keys=True) + "\n").encode()),
         "native_manifest_sha256": file_digest(native_path),
         "source_export_sha256": native["source_export_sha256"],
         "stage": stage,
