@@ -39,4 +39,7 @@ def test_selected_qk_pv_rewrite_preserves_export_and_rejects_partial_census():
     assert targets.count("atlas.qk_matmul.default") == 1
     assert targets.count("atlas.pv_matmul.default") == 1
     assert targets.count("atlas.quantize_act.default") == 4
+    assert all(node.args[0].meta["val"].dtype == torch.bfloat16
+               for node in program.graph.nodes if node.op == "call_function"
+               and node.target == torch.ops.atlas.quantize_act.default)
     assert tuple(program.module()(*inputs).shape) == (2, 4, 8)

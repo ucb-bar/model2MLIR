@@ -111,6 +111,9 @@ def test_native_source_view_preserves_packed_weights_and_eager_torchao_output():
     targets = {str(node.target) for node in exported.graph.nodes}
     assert "atlas.quantize_act.default" in targets
     assert "atlas.qlinear.default" in targets
+    quantizer = next(node for node in exported.graph.nodes if node.op == "call_function"
+                     and node.target == torch.ops.atlas.quantize_act.default)
+    assert quantizer.args[0].meta["val"].dtype == torch.bfloat16
     with pytest.raises(ValueError, match="census"):
         native_view(nn.Sequential(nn.Linear(32, 32)), selected)
 

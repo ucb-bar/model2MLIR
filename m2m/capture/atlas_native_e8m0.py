@@ -131,7 +131,7 @@ class AtlasNativeE8M0Linear(nn.Module):
 
     def forward(self, source: torch.Tensor) -> torch.Tensor:
         codes, exponent = torch.ops.atlas.quantize_act(
-            source.float(), "static", "tensor", "ref", self.activation_code - 127,
+            source.to(torch.bfloat16), "static", "tensor", "ref", self.activation_code - 127,
             "uint8", "", 1,
         )
         product = torch.ops.atlas.qlinear(
@@ -225,8 +225,12 @@ def native_attention_view(
                           "nn_module_stack": node.meta.get("nn_module_stack", {})}
 
             def quantize(source, code, role):
+                bf16 = graph.call_function(torch.ops.aten._to_copy.default,
+                    (source,), {"dtype": torch.bfloat16})
+                bf16.meta = {"val": source.meta["val"].to(torch.bfloat16),
+                             "nn_module_stack": node.meta.get("nn_module_stack", {})}
                 quant = graph.call_function(torch.ops.atlas.quantize_act.default,
-                    (source, "static", "tensor", "ref", code - 127,
+                    (bf16, "static", "tensor", "ref", code - 127,
                      "uint8", f"{site}:{role}", 1))
                 quant.meta = {"val": (torch.empty_like(source.meta["val"], dtype=torch.uint8),
                                       torch.empty((), dtype=torch.int32, device=source.meta["val"].device)),
