@@ -8,6 +8,7 @@ pytest.importorskip("torchao")
 
 from m2m.api import convert
 from m2m.capture.atlas_torchao import AtlasE8M0Linear, atlas_fp8pack_tensor, scale_code
+from m2m.capture.atlas_native_e8m0 import AtlasNativeE8M0Linear, native_view
 from m2m.capture.torchao_pipeline import QuantizationConfig, apply_quantization
 
 
@@ -89,3 +90,26 @@ def test_explicit_unselected_linear_remains_float_and_census_is_complete():
             extra_args={"scale_codes_by_module": {"0": [121, 117]},
                         "unselected_modules": ["0"]},
         ))
+
+
+def test_native_source_view_preserves_packed_weights_and_eager_torchao_output():
+    torch.manual_seed(4)
+    model = nn.Sequential(nn.Linear(32, 64, bias=True)).eval()
+    selected = {"0": [121, 117]}
+    apply_quantization(model, QuantizationConfig(
+        scheme="atlas_e8m0_fp8_linear", extra_args={"scale_codes_by_module": selected},
+    ))
+    x = torch.randn(3, 32, dtype=torch.float32).to(torch.bfloat16).float()
+    expected = model(x).clone()
+    before = model[0].weight_fp8.contiguous().view(torch.uint8).clone()
+    receipt = native_view(model, selected)
+    assert isinstance(model[0], AtlasNativeE8M0Linear)
+    assert torch.equal(before, model[0].weight_codes)
+    assert receipt["0"]["weight_signed_exponent"] == -10
+    assert torch.equal(expected, model(x))
+    exported = torch.export.export(model, (x,))
+    targets = {str(node.target) for node in exported.graph.nodes}
+    assert "atlas.quantize_act.default" in targets
+    assert "atlas.qlinear.default" in targets
+    with pytest.raises(ValueError, match="census"):
+        native_view(nn.Sequential(nn.Linear(32, 32)), selected)
