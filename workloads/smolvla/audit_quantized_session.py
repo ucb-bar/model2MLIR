@@ -229,6 +229,30 @@ def compare_native(source: dict, native_path: Path, stage: str) -> dict:
     }
 
 
+def compare_worker_stage(result: dict, native_path: Path, original: Path, worker: Path) -> None:
+    """Bind a completed native worker capture to the original stage boundary."""
+    if file_digest(worker / "quantization-manifest.json") != file_digest(native_path):
+        raise ValueError("worker capture quantization manifest differs from inspected native manifest")
+    boundary = {}
+    for name in ("input_order.json", "inputs.npz", "golden.npy"):
+        source_sha, worker_sha = file_digest(original / name), file_digest(worker / name)
+        if source_sha != worker_sha:
+            raise ValueError(f"worker source boundary or framework golden differs: {name}")
+        boundary[name] = source_sha
+    text = (worker / "model.mlir").read_text()
+    expected = result["matched_site_count"]
+    counts = {op: len(re.findall(r'"atlas\.' + op + r'"\(', text))
+              for op in ("quantize_act", "qlinear")}
+    if counts != {"quantize_act": expected, "qlinear": expected} or "f8E4M3FN" in text:
+        raise ValueError("worker graph native Linear or residual FP8 cast count differs")
+    result["worker_stage"] = {
+        "model_mlir_sha256": file_digest(worker / "model.mlir"),
+        "boundary_sha256": boundary,
+        "native_op_counts": counts,
+        "residual_fp8_type_mentions": 0,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
@@ -236,11 +260,17 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--normalized-manifest", type=Path)
     parser.add_argument("--stage", choices=STAGES)
+    parser.add_argument("--worker-stage", type=Path)
     args = parser.parse_args()
     if (args.normalized_manifest is None) != (args.stage is None):
         parser.error("--normalized-manifest and --stage must be supplied together")
+    if args.worker_stage is not None and args.stage is None:
+        parser.error("--worker-stage requires --normalized-manifest and --stage")
     source = source_audit(args.plan, args.session)
     result = compare_native(source, args.normalized_manifest, args.stage) if args.stage else source
+    if args.worker_stage is not None:
+        compare_worker_stage(result, args.normalized_manifest,
+                             args.session / "stages" / args.stage, args.worker_stage)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
 

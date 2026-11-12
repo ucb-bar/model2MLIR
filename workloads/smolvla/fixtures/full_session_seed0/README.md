@@ -44,6 +44,17 @@ Atlas adapter export exists; it checks each site's quantize/qlinear pair,
 scale policy, and original weight-byte binding. It does not establish
 full-graph numerical equivalence or device performance.
 
+`flow_native_source_compare.json` records a passing comparison against the
+compiler worker's completed native flow capture. All 302 site declarations
+and raw source weight hashes match; the 116 flow sites each have exactly
+one static quantizer and one qlinear with the correct activation/weight
+exponents and code/exponent binding. The worker's flow inputs and framework
+golden are byte-identical to the original TorchAO stage, and its lowered
+graph has 116 of each native op with no remaining FP8 type. This qualifies
+source identity and boundary equality only; compiled Atlas arithmetic and
+full-model accuracy remain separate checks. Receipt SHA-256:
+`6ad5be35f12fb67e059b464c19b4bf971e8235ff8257e8c078046715b792de77`.
+
 `all_site_runtime_digests.json` adds actual first-call source values for
 all 302 selected Linears: input shape and dtype, input FP32/BF16 byte hashes,
 TorchAO FP8 activation-byte hash, archived FP8 weight-byte hash, and FP32
