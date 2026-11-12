@@ -137,6 +137,10 @@ def capture_all_site_digests(
             raise ValueError(f"source Linear call repeated or changed: {site}")
         source = values[0].detach().cpu().contiguous()
         source_f32 = source.float().contiguous()
+        weight_shape = audit["sites"][site]["weight_shape_nk"]
+        if (source_f32.ndim < 1 or source_f32.shape[-1] != weight_shape[1]
+                or list(module.weight_fp8.shape) != weight_shape):
+            raise ValueError(f"source Linear input or weight shape differs: {site}")
         if not bool(torch.isfinite(source_f32).all()):
             raise ValueError(f"nonfinite source activation: {site}")
         code = selected[site][0]
@@ -167,6 +171,9 @@ def capture_all_site_digests(
             raise ValueError(f"source Linear output changed: {site}")
         if not bool(torch.isfinite(output).all()):
             raise ValueError(f"nonfinite source Linear output: {site}")
+        if (list(output.shape[:-1]) != records[site]["source_input_shape"][:-1]
+                or output.shape[-1] != audit["sites"][site]["weight_shape_nk"][0]):
+            raise ValueError(f"source Linear output shape differs: {site}")
         records[site]["source_output_shape"] = list(output.shape)
         records[site]["source_output_sha256"] = sha(tensor_bytes(output))
 
