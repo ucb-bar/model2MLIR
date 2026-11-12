@@ -13,15 +13,28 @@ import numpy as np
 import torch
 from export_atlas_gate_panel import independent_pack
 from loader import _MODEL_ID, _MODEL_REVISION, get_model_and_inputs
+from torch import nn
 
 from m2m.capture.atlas_torchao import AtlasE8M0Linear, atlas_fp8pack_tensor
 from m2m.capture.torchao_pipeline import QuantizationConfig, apply_quantization
 
-MODULES = {
+VISION_MODULES = {
     "q_proj": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj",
     "fc1": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc1",
 }
-SHAPES = {"q_proj": (1024, 768, 768), "fc1": (1024, 3072, 768)}
+EXPERT_Q_MODULES = {"expert_q": "vlm_with_expert.lm_expert.layers.0.self_attn.q_proj"}
+EXPERT_QKV_MODULES = {
+    **EXPERT_Q_MODULES,
+    "expert_k": "vlm_with_expert.lm_expert.layers.0.self_attn.k_proj",
+    "expert_v": "vlm_with_expert.lm_expert.layers.0.self_attn.v_proj",
+}
+SHAPES = {
+    "q_proj": (1024, 768, 768),
+    "fc1": (1024, 3072, 768),
+    "expert_q": (50, 960, 720),
+    "expert_k": (50, 320, 720),
+    "expert_v": (50, 320, 720),
+}
 
 
 def sha(data: bytes) -> str:
@@ -55,12 +68,62 @@ def archived_weight(path: Path, key: str) -> bytes:
     return data
 
 
+def first_attention_probe(vlm: nn.Module) -> tuple[object, dict[str, torch.Tensor]]:
+    """Observe layer0 eager attention values while returning its original result."""
+    original_attention = vlm.eager_attention_forward
+    record: dict[str, torch.Tensor] = {}
+    calls = 0
+
+    def observed_attention(*args, **kwargs):
+        nonlocal calls
+        current = calls
+        calls += 1
+        if current != 0:
+            return original_attention(*args, **kwargs)
+        if kwargs or len(args) != 6:
+            raise ValueError("layer0 attention call signature changed")
+        mask, _batch, head_dim, query, key, value = args
+        if head_dim != 64:
+            raise ValueError("layer0 attention head width changed")
+        record.update(
+            mask=mask.detach().cpu().clone(),
+            query=query.detach().cpu().clone(),
+            key=key.detach().cpu().clone(),
+            value=value.detach().cpu().clone(),
+        )
+        original_softmax = nn.functional.softmax
+
+        def observed_softmax(source, *soft_args, **soft_kwargs):
+            result = original_softmax(source, *soft_args, **soft_kwargs)
+            if "masked_scores" in record:
+                raise ValueError("layer0 attention called softmax more than once")
+            record["masked_scores"] = source.detach().cpu().clone()
+            record["probabilities"] = result.detach().cpu().clone()
+            return result
+
+        nn.functional.softmax = observed_softmax
+        try:
+            output = original_attention(*args, **kwargs)
+        finally:
+            nn.functional.softmax = original_softmax
+        record["output"] = output.detach().cpu().clone()
+        return output
+
+    vlm.eager_attention_forward = observed_attention
+    return original_attention, record
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--captured-session", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument(
+        "--scope",
+        choices=("vision_layer0", "expert_q", "expert_qkv_attention"),
+        default="vision_layer0",
+    )
     args = parser.parse_args()
     if args.out.exists():
         parser.error("output directory must be fresh")
@@ -109,11 +172,18 @@ def main() -> None:
         },
     )
     capture.model = apply_quantization(capture.model, quant)
+    requested_modules = (
+        VISION_MODULES
+        if args.scope == "vision_layer0"
+        else EXPERT_Q_MODULES
+        if args.scope == "expert_q"
+        else EXPERT_QKV_MODULES
+    )
     modules = dict(capture.model.named_modules())
-    observed: dict[str, list[torch.Tensor]] = {name: [] for name in MODULES}
-    outputs: dict[str, list[torch.Tensor]] = {name: [] for name in MODULES}
+    observed: dict[str, list[torch.Tensor]] = {name: [] for name in requested_modules}
+    outputs: dict[str, list[torch.Tensor]] = {name: [] for name in requested_modules}
     handles = []
-    for name, fq_name in MODULES.items():
+    for name, fq_name in requested_modules.items():
         module = modules[fq_name]
         if not isinstance(module, AtlasE8M0Linear):
             raise TypeError(f"quantized chain omitted {fq_name}")
@@ -131,10 +201,24 @@ def main() -> None:
                 )
             )
         )
+    attention_values: dict[str, torch.Tensor] = {}
     try:
         with torch.inference_mode():
             runtime = capture.external_runtime_session()
-            prefix_masks, prefix_cache = runtime.programs[1].inputs[:2]
+            flow_program = runtime.programs[1]
+            prefix_masks, prefix_cache = flow_program.inputs[:2]
+            if args.scope == "expert_qkv_attention":
+                vlm = capture.model.vlm_with_expert
+                original_attention, attention_values = first_attention_probe(vlm)
+            try:
+                first_flow = (
+                    flow_program.module(*flow_program.inputs)[0]
+                    if args.scope != "vision_layer0"
+                    else None
+                )
+            finally:
+                if args.scope == "expert_qkv_attention":
+                    vlm.eager_attention_forward = original_attention
     finally:
         for handle in handles:
             handle.remove()
@@ -145,10 +229,70 @@ def main() -> None:
             )
         if not np.array_equal(prefix_cache.numpy(), saved_flow["in1"]):
             raise ValueError("replayed quantized prefix KV differs from captured stage")
+        if args.scope != "vision_layer0":
+            for index, value in enumerate(flow_program.inputs):
+                if not np.array_equal(value.numpy(), saved_flow[f"in{index}"]):
+                    raise ValueError(
+                        f"expert flow input {index} differs from captured stage"
+                    )
+    if first_flow is not None:
+        with np.load(flow / "session_goldens.npz") as source:
+            if not np.array_equal(first_flow.numpy(), source["actions"][0]):
+                raise ValueError(
+                    "replayed first quantized flow output differs from captured session"
+                )
 
     arrays: dict[str, np.ndarray] = {}
+    if args.scope == "expert_qkv_attention":
+        expected_shapes = {
+            "mask": (1, 50, 163),
+            "query": (1, 50, 15, 64),
+            "key": (1, 163, 5, 64),
+            "value": (1, 163, 5, 64),
+            "masked_scores": (1, 15, 50, 163),
+            "probabilities": (1, 15, 50, 163),
+            "output": (1, 50, 960),
+        }
+        if {
+            name: tuple(value.shape) for name, value in attention_values.items()
+        } != expected_shapes:
+            raise ValueError("first expert attention values or shapes changed")
+        query = attention_values["query"][0, :, 0, :].float()
+        key = attention_values["key"][0, :, 0, :].float()
+        value = attention_values["value"][0, :, 0, :].float()
+        mask = attention_values["mask"][0]
+        scored = torch.matmul(query, key.T) * (64**-0.5)
+        masked = torch.where(mask, scored, torch.finfo(scored.dtype).min)
+        probability = nn.functional.softmax(masked, dim=-1)
+        output = torch.matmul(probability, value)
+        if not torch.equal(masked, attention_values["masked_scores"][0, 0]):
+            raise ValueError(
+                "head0 source score recomputation differs from observed softmax input"
+            )
+        if not torch.equal(probability, attention_values["probabilities"][0, 0]):
+            raise ValueError(
+                "head0 source softmax recomputation differs from observed result"
+            )
+        if not torch.equal(
+            output, attention_values["output"].reshape(1, 50, 15, 64)[0, :, 0]
+        ):
+            raise ValueError(
+                "head0 source PV recomputation differs from observed attention output"
+            )
+        for name, tensor in {
+            "query": query,
+            "key": key,
+            "value": value,
+            "mask": mask,
+            "masked_scores": masked,
+            "probabilities": probability,
+            "output": output,
+        }.items():
+            if tensor.is_floating_point() and not bool(torch.isfinite(tensor).all()):
+                raise ValueError(f"nonfinite head0 source attention {name}")
+            arrays[f"head0_{name}"] = tensor.contiguous().numpy().copy()
     sites: dict[str, dict] = {}
-    for name, fq_name in MODULES.items():
+    for name, fq_name in requested_modules.items():
         m, n, k = SHAPES[name]
         if len(observed[name]) != 1 or tuple(observed[name][0].shape) != (1, m, k):
             raise ValueError(f"{name} replay activation call count or shape changed")
@@ -205,11 +349,22 @@ def main() -> None:
             },
         }
     args.out.mkdir(parents=True)
-    fixture = args.out / "vision_layer0.npz"
+    fixture_name = {
+        "vision_layer0": "vision_layer0.npz",
+        "expert_q": "expert_q.npz",
+        "expert_qkv_attention": "expert_qkv_attention.npz",
+    }[args.scope]
+    fixture = args.out / fixture_name
     np.savez_compressed(fixture, **arrays)
     receipt = {
-        "schema": "smolvla.atlas_quantized_chain_vision_layer0.v1",
-        "evidence": "source_values_from_pinned_302_linear_torchao_prefix_replay_not_atlas_execution",
+        "schema": "smolvla.atlas_quantized_chain_vision_layer0.v1"
+        if args.scope == "vision_layer0"
+        else "smolvla.atlas_quantized_chain_expert_q.v1"
+        if args.scope == "expert_q"
+        else "smolvla.atlas_quantized_chain_expert_qkv_attention.v1",
+        "evidence": "source_values_from_pinned_302_linear_torchao_prefix_replay_not_atlas_execution"
+        if args.scope == "vision_layer0"
+        else "source_values_from_pinned_302_linear_torchao_first_flow_replay_not_atlas_execution",
         "checkpoint": f"{_MODEL_ID}@{_MODEL_REVISION}",
         "quantization_id": plan["quantization_id"],
         "seed": 0,
@@ -226,6 +381,28 @@ def main() -> None:
         "sites": sites,
         "fixture_sha256": sha(fixture.read_bytes()),
     }
+    if first_flow is not None:
+        receipt["replayed_first_flow_sha256"] = sha(tensor_bytes(first_flow))
+        receipt["matches_exported_quantized_first_flow"] = True
+    if args.scope == "expert_qkv_attention":
+        receipt["attention"] = {
+            "source_layer": "vlm_with_expert.lm_expert.layers.0",
+            "head": 0,
+            "query_rows": 50,
+            "key_rows": 163,
+            "head_width": 64,
+            "score_and_softmax_provenance": "observed original layer0 eager attention softmax call",
+            "recomputation": "exact Torch QK scaling, mask, softmax and PV parity; not Atlas BF16 oracle",
+            "arrays": {
+                name: {
+                    "shape": list(value.shape),
+                    "dtype": str(value.dtype),
+                    "sha256": sha(value.tobytes()),
+                }
+                for name, value in arrays.items()
+                if name.startswith("head0_")
+            },
+        }
     (args.out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(fixture, receipt["fixture_sha256"], receipt["quantization_id"])
 

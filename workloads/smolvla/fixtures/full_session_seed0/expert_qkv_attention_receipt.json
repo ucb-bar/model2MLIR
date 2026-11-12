@@ -1,0 +1,254 @@
+{
+  "schema": "smolvla.atlas_quantized_chain_expert_qkv_attention.v1",
+  "evidence": "source_values_from_pinned_302_linear_torchao_first_flow_replay_not_atlas_execution",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "seed": 0,
+  "input_provenance": {
+    "input_source": "synthetic_random",
+    "input_sha256": "60ca62d9994317ebb4cc3563e0cba7dd2728ae20d098a659bdb83a46a30d3514",
+    "synthetic_inputs": true
+  },
+  "source_input_hashes": [
+    "ca7c3f1f33c4ebf3349f90c12cd447d08a343c733db6a3dc859b55280700aaba",
+    "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+    "fe86067f8fa617b954ec321e2b831c072ee591d261d6384978a2ca7ccbe12800",
+    "5bf90435cd45d0475cbb0ace7e7e3a672ed2a3a4984ad3e8624d8878725a9c2e",
+    "cd14a861b24c38d638c8d4283c4b31efeed97603a2816166c5a336904b68d7cb",
+    "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+  ],
+  "captured_session": "/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/.tmp/quant-capture-v2/session",
+  "captured_prefix_weights_sha256": "eb7a6c2dea32275ce49fbfc83f17fb2fcd74296dd7ead95ea0f4ec18f371f71b",
+  "captured_prefix_inputs_sha256": "705c8f29369916cb4c3c3e325d907978e7333506e87a1176ce5f61ee37ad271c",
+  "captured_flow_inputs_sha256": "196789ad20c293e9fb6d51aa22f17f84fffd49c3947a962f528fc8b7f5a05564",
+  "replayed_prefix_cache_sha256": "7c72e5714aa05933793c03d2d1393906ac79fed172c9fec0d8017afe8c852fbf",
+  "matches_exported_quantized_prefix_cache": true,
+  "sites": {
+    "expert_q": {
+      "source_module": "vlm_with_expert.lm_expert.layers.0.self_attn.q_proj",
+      "mnk": [
+        50,
+        960,
+        720
+      ],
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115,
+      "arrays": {
+        "expert_q_activation_f32": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "float32",
+          "sha256": "6f9a27ed033161756a3fa4bc9a35e870e94002254a1bcf6166fecd5aa234e999"
+        },
+        "expert_q_activation_bf16_words": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "uint16",
+          "sha256": "972738ffeda06cdaa2783a0a09ac7fc40ed53a7170b9ff5ac6f2fad99d3ef939"
+        },
+        "expert_q_activation_fp8": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "uint8",
+          "sha256": "a554534202e662545e75b5c5abfbfbf2d85dbf6bf9ea0b2efb80ced555e779be"
+        },
+        "expert_q_weight_fp8": {
+          "shape": [
+            960,
+            720
+          ],
+          "dtype": "uint8",
+          "sha256": "95ce826fe5369f8b02fd3b2b4b3158cb84276ab5b9169e6ef9d0860063ed094e"
+        },
+        "expert_q_output_f32": {
+          "shape": [
+            50,
+            960
+          ],
+          "dtype": "float32",
+          "sha256": "8b80a70344002933414bddbb9407a2e205447e8a42bf4e83007aa91112c21298"
+        }
+      }
+    },
+    "expert_k": {
+      "source_module": "vlm_with_expert.lm_expert.layers.0.self_attn.k_proj",
+      "mnk": [
+        50,
+        320,
+        720
+      ],
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115,
+      "arrays": {
+        "expert_k_activation_f32": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "float32",
+          "sha256": "6f9a27ed033161756a3fa4bc9a35e870e94002254a1bcf6166fecd5aa234e999"
+        },
+        "expert_k_activation_bf16_words": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "uint16",
+          "sha256": "972738ffeda06cdaa2783a0a09ac7fc40ed53a7170b9ff5ac6f2fad99d3ef939"
+        },
+        "expert_k_activation_fp8": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "uint8",
+          "sha256": "a554534202e662545e75b5c5abfbfbf2d85dbf6bf9ea0b2efb80ced555e779be"
+        },
+        "expert_k_weight_fp8": {
+          "shape": [
+            320,
+            720
+          ],
+          "dtype": "uint8",
+          "sha256": "60388fda77b4e26a8615368cd567efbeec76cb0ef1353d92abb2fe82c0c02f87"
+        },
+        "expert_k_output_f32": {
+          "shape": [
+            50,
+            320
+          ],
+          "dtype": "float32",
+          "sha256": "2fc908c734c4a51d8d0a3e775faa49c7e40d51479e52101fa574657d57c54a46"
+        }
+      }
+    },
+    "expert_v": {
+      "source_module": "vlm_with_expert.lm_expert.layers.0.self_attn.v_proj",
+      "mnk": [
+        50,
+        320,
+        720
+      ],
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115,
+      "arrays": {
+        "expert_v_activation_f32": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "float32",
+          "sha256": "6f9a27ed033161756a3fa4bc9a35e870e94002254a1bcf6166fecd5aa234e999"
+        },
+        "expert_v_activation_bf16_words": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "uint16",
+          "sha256": "972738ffeda06cdaa2783a0a09ac7fc40ed53a7170b9ff5ac6f2fad99d3ef939"
+        },
+        "expert_v_activation_fp8": {
+          "shape": [
+            50,
+            720
+          ],
+          "dtype": "uint8",
+          "sha256": "a554534202e662545e75b5c5abfbfbf2d85dbf6bf9ea0b2efb80ced555e779be"
+        },
+        "expert_v_weight_fp8": {
+          "shape": [
+            320,
+            720
+          ],
+          "dtype": "uint8",
+          "sha256": "629b4d3625daff5aa8f12f4ddd53489467e5a6cefbd67990b72a6edf20994686"
+        },
+        "expert_v_output_f32": {
+          "shape": [
+            50,
+            320
+          ],
+          "dtype": "float32",
+          "sha256": "cd64aded807fa430c384bbe2fe685190ec37a69033051e2c938591bd14002ba3"
+        }
+      }
+    }
+  },
+  "fixture_sha256": "ebc95e1db5fd7763f63a18ac897f87833ede1493d6093b5d1206a33eb859274d",
+  "replayed_first_flow_sha256": "f8d88e4a8f6f9dac08413c6047794d94b6c9c1a961251c55033e925dfef861f2",
+  "matches_exported_quantized_first_flow": true,
+  "attention": {
+    "source_layer": "vlm_with_expert.lm_expert.layers.0",
+    "head": 0,
+    "query_rows": 50,
+    "key_rows": 163,
+    "head_width": 64,
+    "score_and_softmax_provenance": "observed original layer0 eager attention softmax call",
+    "recomputation": "exact Torch QK scaling, mask, softmax and PV parity; not Atlas BF16 oracle",
+    "arrays": {
+      "head0_query": {
+        "shape": [
+          50,
+          64
+        ],
+        "dtype": "float32",
+        "sha256": "39927a31ed34718887c92c66c5a6e00969daa873606afcec72b5648c3ab1724d"
+      },
+      "head0_key": {
+        "shape": [
+          163,
+          64
+        ],
+        "dtype": "float32",
+        "sha256": "6905bb69667a95c13173c87df7ee45921d34f932ef170e4194066e34ffd06605"
+      },
+      "head0_value": {
+        "shape": [
+          163,
+          64
+        ],
+        "dtype": "float32",
+        "sha256": "46c397a5064e141658084f792753f69c162002b79d974a7bc00e11ebd6f019fd"
+      },
+      "head0_mask": {
+        "shape": [
+          50,
+          163
+        ],
+        "dtype": "bool",
+        "sha256": "e89a9fc0f7495213e1d10dc02dcd31993e1d018e87a9bb440958d6af2b34c6cf"
+      },
+      "head0_masked_scores": {
+        "shape": [
+          50,
+          163
+        ],
+        "dtype": "float32",
+        "sha256": "6e82cc491c7b9a0faf072f84726c353beff43bb05f011f5828e0a4134b43e101"
+      },
+      "head0_probabilities": {
+        "shape": [
+          50,
+          163
+        ],
+        "dtype": "float32",
+        "sha256": "8397d83c76e689a509c725d2508a641966667eb0c7f5ebf4dbdea7e454a1720a"
+      },
+      "head0_output": {
+        "shape": [
+          50,
+          64
+        ],
+        "dtype": "float32",
+        "sha256": "d1c5317a8905ade59805409700d38f518fcfc0e8ad79892b4ac30abb1f687951"
+      }
+    }
+  }
+}
