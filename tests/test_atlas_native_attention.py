@@ -105,14 +105,49 @@ def test_sdpa_refuses_causal_or_policy_scale_mismatch(options):
         native_attention_view(program, source_export_sha256=graph_sha, policy=_sdpa_policy(program))
 
 
-def test_masked_sdpa_is_refused():
-    class Masked(nn.Module):
-        def forward(self, q, k, v, mask):
-            return nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask)
 
-    inputs = (torch.randn(1, 2, 4, 8), torch.randn(1, 2, 4, 8), torch.randn(1, 2, 4, 8),
-              torch.ones(4, 4, dtype=torch.bool))
-    program = torch.export.export(Masked().eval(), inputs)
+
+class _ConstantMaskSdpa(nn.Module):
+    def __init__(self, keep_all=True):
+        super().__init__()
+        self.keep_all = keep_all
+
+    def forward(self, q, k, v):
+        rows = torch.arange(q.shape[-2]).unsqueeze(-1)
+        keep = torch.ones(q.shape[-2], k.shape[-2], dtype=torch.bool) & (rows >= (0 if self.keep_all else 1))
+        return nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=keep[None, None])
+
+
+def test_constant_all_true_sdpa_mask_is_dropped_only_when_policy_declares_it():
+    torch.manual_seed(4)
+    inputs = (torch.randn(1, 2, 4, 8), torch.randn(1, 2, 5, 8), torch.randn(1, 2, 5, 8))
+    program = torch.export.export(_ConstantMaskSdpa().eval(), inputs)
     graph_sha = snapshot_exported_program(program, stage="original")["sha256"]
-    with pytest.raises(ValueError, match="SDPA"):
+    with pytest.raises(ValueError, match="SDPA source shape, role, options"):
         native_attention_view(program, source_export_sha256=graph_sha, policy=_sdpa_policy(program))
+    policy = [dict(_sdpa_policy(program)[0], attn_mask="constant_all_true")]
+    receipt = native_attention_view(program, source_export_sha256=graph_sha, policy=policy)
+    assert receipt["constant_true_masks_dropped"] == 1
+    targets = [str(node.target) for node in program.graph.nodes if node.op == "call_function"]
+    assert "aten.arange.default" not in targets and "aten.ones.default" not in targets
+    assert targets.count("atlas.pv_matmul.default") == 1
+
+
+def test_constant_partial_or_input_dependent_sdpa_mask_is_refused():
+    inputs = (torch.randn(1, 2, 4, 8), torch.randn(1, 2, 5, 8), torch.randn(1, 2, 5, 8))
+    program = torch.export.export(_ConstantMaskSdpa(keep_all=False).eval(), inputs)
+    graph_sha = snapshot_exported_program(program, stage="original")["sha256"]
+    policy = [dict(_sdpa_policy(program)[0], attn_mask="constant_all_true")]
+    with pytest.raises(ValueError, match="provably all-true"):
+        native_attention_view(program, source_export_sha256=graph_sha, policy=policy)
+
+    class InputMask(nn.Module):
+        def forward(self, q, k, v, keep):
+            return nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=keep)
+
+    keep = torch.ones(4, 5, dtype=torch.bool)
+    program = torch.export.export(InputMask().eval(), (*inputs, keep))
+    graph_sha = snapshot_exported_program(program, stage="original")["sha256"]
+    policy = [dict(_sdpa_policy(program)[0], attn_mask="constant_all_true")]
+    with pytest.raises(ValueError, match="provably all-true"):
+        native_attention_view(program, source_export_sha256=graph_sha, policy=policy)
