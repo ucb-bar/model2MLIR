@@ -1,0 +1,79 @@
+version: 2
+kind: action_chunk
+paper_ready: false
+stages:
+- prefix_encode
+- flow_denoise
+- action_decode
+stage_schedule:
+- name: prefix_encode
+  steps: 1
+  execution: compiled
+  timed: true
+- name: flow_denoise
+  steps: 10
+  execution: compiled_recurrent
+  timed: true
+- name: action_decode
+  steps: 1
+  execution: compiled
+  timed: true
+parameters:
+  denoise_steps: 10
+  action_horizon: 50
+  batch: 1
+  prefix_policy: compiled_in_continuous_session
+  timed_stages:
+  - prefix_encode
+  - flow_denoise
+  - action_decode
+  diagnostic_timed_stages:
+  - flow_denoise
+  paper_primary_scope: end_to_end
+programs:
+- name: prefix_encode
+  bundle: stages/prefix_encode
+  steps: 1
+- name: flow_denoise
+  bundle: stages/flow_denoise
+  steps: 10
+- name: action_decode
+  bundle: stages/action_decode
+  steps: 1
+bindings:
+- name: prefix_pad_masks
+  from:
+    program: prefix_encode
+    output_index: 0
+  to:
+    program: flow_denoise
+    input_arg: 505
+- name: prefix_kv_cache
+  from:
+    program: prefix_encode
+    output_index: 1
+  to:
+    program: flow_denoise
+    input_arg: 506
+- name: decoded_flow_state
+  from:
+    program: flow_denoise
+    output_index: 0
+  to:
+    program: action_decode
+    input_arg: 0
+states:
+- name: prefix_kv_cache
+- name: flow_state
+- name: timestep
+streams: []
+quality:
+  scope: trajectory
+  program: flow_denoise
+provenance:
+  checkpoint: lerobot/smolvla_base
+  checkpoint_revision: c83c3163b8ca9b7e67c509fffd9121e66cb96205
+  full_checkpoint: true
+  input_source: synthetic_random
+  input_sha256: 60ca62d9994317ebb4cc3563e0cba7dd2728ae20d098a659bdb83a46a30d3514
+  synthetic_inputs: true

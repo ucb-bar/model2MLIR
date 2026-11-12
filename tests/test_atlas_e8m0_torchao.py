@@ -1,5 +1,10 @@
 """Atlas E8M0 TorchAO capture keeps the RTL pack operation exportable."""
 
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -89,3 +94,22 @@ def test_explicit_unselected_linear_remains_float_and_census_is_complete():
             extra_args={"scale_codes_by_module": {"0": [121, 117]},
                         "unselected_modules": ["0"]},
         ))
+
+
+def test_pretrained_full_session_gate_fixture_binds_scale_plan_and_array_hashes():
+    root = Path(__file__).resolve().parents[1] / "workloads/smolvla/fixtures/full_session_seed0"
+    plan = json.loads((root / "plan.json").read_text())
+    receipt = json.loads((root / "gate_n128_receipt.json").read_text())
+    fixture = root / "gate_n128.npz"
+    module = receipt["source_module"]
+    assert receipt["quantization_id"] == plan["quantization_id"]
+    assert plan["selected_scale_codes"][module] == [
+        receipt["activation_e8m0_code"], receipt["weight_e8m0_code"]
+    ] == [121, 115]
+    assert hashlib.sha256(fixture.read_bytes()).hexdigest() == receipt["fixture_sha256"]
+    with np.load(fixture) as arrays:
+        assert set(arrays.files) == set(receipt["arrays"])
+        for name, meta in receipt["arrays"].items():
+            value = arrays[name]
+            assert list(value.shape) == meta["shape"]
+            assert hashlib.sha256(value.tobytes()).hexdigest() == meta["sha256"]

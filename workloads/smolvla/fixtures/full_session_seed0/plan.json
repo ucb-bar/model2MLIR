@@ -1,0 +1,3420 @@
+{
+  "schema": "smolvla.atlas_e8m0_quantization_plan.v1",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source": {
+    "checkpoint": "lerobot/smolvla_base",
+    "revision": "c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "full_checkpoint": true,
+    "seed": 0,
+    "input_provenance": {
+      "input_source": "synthetic_random",
+      "input_sha256": "60ca62d9994317ebb4cc3563e0cba7dd2728ae20d098a659bdb83a46a30d3514",
+      "synthetic_inputs": true
+    },
+    "input_tensors": [
+      {
+        "shape": [
+          1,
+          3,
+          512,
+          512
+        ],
+        "dtype": "torch.float32",
+        "sha256": "ca7c3f1f33c4ebf3349f90c12cd447d08a343c733db6a3dc859b55280700aaba"
+      },
+      {
+        "shape": [
+          1
+        ],
+        "dtype": "torch.bool",
+        "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+      },
+      {
+        "shape": [
+          1,
+          48
+        ],
+        "dtype": "torch.int64",
+        "sha256": "fe86067f8fa617b954ec321e2b831c072ee591d261d6384978a2ca7ccbe12800"
+      },
+      {
+        "shape": [
+          1,
+          48
+        ],
+        "dtype": "torch.bool",
+        "sha256": "5bf90435cd45d0475cbb0ace7e7e3a672ed2a3a4984ad3e8624d8878725a9c2e"
+      },
+      {
+        "shape": [
+          1,
+          32
+        ],
+        "dtype": "torch.float32",
+        "sha256": "cd14a861b24c38d638c8d4283c4b31efeed97603a2816166c5a336904b68d7cb"
+      },
+      {
+        "shape": [
+          1,
+          50,
+          32
+        ],
+        "dtype": "torch.float32",
+        "sha256": "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+      }
+    ]
+  },
+  "schedule": {
+    "prefix_encode": 1,
+    "flow_denoise": 10,
+    "action_decode": 1
+  },
+  "format": "Atlas BF16 input, E8M0 scale, E4M3FN FP8 weight, BF16 output",
+  "activation_pack_location": "Atlas VPU at contraction boundary",
+  "immutable_weight_pack_location": "TorchAO once before device upload",
+  "selected_linear_count": 302,
+  "unselected_linear_count": 1,
+  "unselected_linear_sites": [
+    "vlm_with_expert.vlm.lm_head"
+  ],
+  "unselected_reason": "language-model output head is not called by this action session",
+  "selected_scale_codes": {
+    "action_in_proj": [
+      121,
+      117
+    ],
+    "action_out_proj": [
+      121,
+      115
+    ],
+    "action_time_mlp_in": [
+      120,
+      115
+    ],
+    "action_time_mlp_out": [
+      121,
+      115
+    ],
+    "state_proj": [
+      120,
+      117
+    ],
+    "vlm_with_expert.lm_expert.layers.0.mlp.down_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.0.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.0.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.0.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.0.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.0.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.1.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.1.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.1.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.1.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.1.self_attn.o_proj": [
+      119,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.1.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.1.self_attn.v_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.10.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.10.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.10.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.10.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.10.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.10.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.10.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.11.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.11.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.11.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.11.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.11.self_attn.o_proj": [
+      118,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.11.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.11.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.12.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.12.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.12.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.12.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.12.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.12.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.12.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.13.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.13.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.13.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.13.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.13.self_attn.o_proj": [
+      118,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.13.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.13.self_attn.v_proj": [
+      121,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.14.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.14.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.14.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.14.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.14.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.14.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.14.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.15.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.15.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.15.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.15.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.15.self_attn.o_proj": [
+      118,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.15.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.15.self_attn.v_proj": [
+      121,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.2.mlp.down_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.2.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.2.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.2.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.2.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.2.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.2.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.3.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.3.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.3.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.3.self_attn.k_proj": [
+      122,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.3.self_attn.o_proj": [
+      118,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.3.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.3.self_attn.v_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.4.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.4.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.4.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.4.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.4.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.4.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.4.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.5.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.5.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.5.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.5.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.5.self_attn.o_proj": [
+      119,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.5.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.5.self_attn.v_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.6.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.6.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.6.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.6.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.6.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.6.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.6.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.7.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.7.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.7.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.7.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.7.self_attn.o_proj": [
+      119,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.7.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.7.self_attn.v_proj": [
+      121,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.8.mlp.down_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.8.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.8.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.8.self_attn.k_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.8.self_attn.o_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.8.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.8.self_attn.v_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.9.mlp.down_proj": [
+      120,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.9.mlp.gate_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.9.mlp.up_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.9.self_attn.k_proj": [
+      122,
+      116
+    ],
+    "vlm_with_expert.lm_expert.layers.9.self_attn.o_proj": [
+      119,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.9.self_attn.q_proj": [
+      121,
+      115
+    ],
+    "vlm_with_expert.lm_expert.layers.9.self_attn.v_proj": [
+      121,
+      116
+    ],
+    "vlm_with_expert.vlm.model.connector.modality_projection.proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.0.mlp.down_proj": [
+      122,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.0.mlp.gate_proj": [
+      120,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.0.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.k_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.o_proj": [
+      117,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.q_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.v_proj": [
+      121,
+      117
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.1.mlp.down_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.1.mlp.gate_proj": [
+      118,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.1.mlp.up_proj": [
+      118,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.k_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.o_proj": [
+      119,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.q_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.10.mlp.down_proj": [
+      122,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.10.mlp.gate_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.10.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.o_proj": [
+      120,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.v_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.11.mlp.down_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.11.mlp.gate_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.11.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.k_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.o_proj": [
+      120,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.12.mlp.down_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.12.mlp.gate_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.12.mlp.up_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.13.mlp.down_proj": [
+      125,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.13.mlp.gate_proj": [
+      122,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.13.mlp.up_proj": [
+      122,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.v_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.14.mlp.down_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.14.mlp.gate_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.14.mlp.up_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.k_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.o_proj": [
+      120,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.15.mlp.down_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.15.mlp.gate_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.15.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.o_proj": [
+      120,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.2.mlp.down_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.2.mlp.gate_proj": [
+      119,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.2.mlp.up_proj": [
+      119,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.k_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.o_proj": [
+      119,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.3.mlp.down_proj": [
+      126,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.3.mlp.gate_proj": [
+      119,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.3.mlp.up_proj": [
+      119,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.q_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.4.mlp.down_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.4.mlp.gate_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.4.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.k_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.5.mlp.down_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.5.mlp.gate_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.5.mlp.up_proj": [
+      120,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.k_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.6.mlp.down_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.6.mlp.gate_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.6.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.7.mlp.down_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.7.mlp.gate_proj": [
+      120,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.7.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.8.mlp.down_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.8.mlp.gate_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.8.mlp.up_proj": [
+      120,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.o_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.9.mlp.down_proj": [
+      121,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.9.mlp.gate_proj": [
+      120,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.9.mlp.up_proj": [
+      120,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.k_proj": [
+      121,
+      119
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.o_proj": [
+      120,
+      121
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.q_proj": [
+      121,
+      120
+    ],
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.v_proj": [
+      121,
+      118
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc1": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc2": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.k_proj": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.out_proj": [
+      120,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.v_proj": [
+      122,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.mlp.fc1": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.mlp.fc2": [
+      121,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.k_proj": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.out_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.q_proj": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.v_proj": [
+      122,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.mlp.fc1": [
+      125,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.mlp.fc2": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.k_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.out_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.q_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.v_proj": [
+      124,
+      115
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.mlp.fc1": [
+      125,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.mlp.fc2": [
+      125,
+      118
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.k_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.out_proj": [
+      120,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.q_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.v_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.mlp.fc1": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.mlp.fc2": [
+      121,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.k_proj": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.out_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.q_proj": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.v_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.mlp.fc1": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.mlp.fc2": [
+      121,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.k_proj": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.out_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.q_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.v_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.mlp.fc1": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.mlp.fc2": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.k_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.out_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.q_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.v_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.mlp.fc1": [
+      124,
+      118
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.mlp.fc2": [
+      124,
+      118
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.out_proj": [
+      121,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.q_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.v_proj": [
+      123,
+      115
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.mlp.fc1": [
+      123,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.mlp.fc2": [
+      122,
+      118
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.out_proj": [
+      120,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.q_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.v_proj": [
+      123,
+      115
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.mlp.fc1": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.mlp.fc2": [
+      122,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.k_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.out_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.q_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.v_proj": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.mlp.fc1": [
+      123,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.mlp.fc2": [
+      121,
+      117
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.k_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.out_proj": [
+      119,
+      115
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.q_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.v_proj": [
+      124,
+      115
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.mlp.fc1": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.mlp.fc2": [
+      122,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.k_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.out_proj": [
+      120,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.q_proj": [
+      124,
+      116
+    ],
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.v_proj": [
+      124,
+      116
+    ]
+  },
+  "observations": {
+    "action_in_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.5761635303497314,
+      "weight_max_abs": 0.2532094717025757,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 117
+    },
+    "action_out_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.1345744132995605,
+      "weight_max_abs": 0.09784332662820816,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "action_time_mlp_in": {
+      "calls": 10,
+      "activation_max_abs": 2.849428415298462,
+      "weight_max_abs": 0.0903940349817276,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "action_time_mlp_out": {
+      "calls": 10,
+      "activation_max_abs": 5.967475891113281,
+      "weight_max_abs": 0.07084671407938004,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "state_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.0110604763031006,
+      "weight_max_abs": 0.2962627112865448,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.lm_expert.layers.0.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.798173904418945,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.128975868225098,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.0.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.128975868225098,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.0.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.978623867034912,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.0.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.20761775970459,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.0.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.978623867034912,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.0.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.978623867034912,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.1.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.987880229949951,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.1.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.1108856201171875,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.1.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.1108856201171875,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.1.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 18.459909439086914,
+      "weight_max_abs": 0.12626659870147705,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.1.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.9456303119659424,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.1.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.018254280090332,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.1.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 1.9771480560302734,
+      "weight_max_abs": 0.13678129017353058,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.10.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.3547894954681396,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.10.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.620783805847168,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.10.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.620783805847168,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.10.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.8014750480651855,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.10.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.4573097229003906,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.10.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.8014750480651855,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.10.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.8014750480651855,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.11.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.776400327682495,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.11.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.612907409667969,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.11.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.612907409667969,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.11.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 16.138347625732422,
+      "weight_max_abs": 0.12825678288936615,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.11.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.7732821702957153,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 118,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.11.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.547543525695801,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.11.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.8082237243652344,
+      "weight_max_abs": 0.10915925353765488,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.12.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.793733596801758,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.12.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.834242343902588,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.12.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.834242343902588,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.12.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.588148593902588,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.12.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.57478404045105,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.12.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.588148593902588,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.12.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.588148593902588,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.13.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.939667224884033,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.13.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.961835861206055,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.13.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.961835861206055,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.13.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 18.183195114135742,
+      "weight_max_abs": 0.18721060454845428,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.13.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.7264307141304016,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 118,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.13.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.890235900878906,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.13.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.625964879989624,
+      "weight_max_abs": 0.1391848474740982,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.14.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.683345317840576,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.14.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.140321254730225,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.14.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.140321254730225,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.14.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.011971473693848,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.14.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.594259262084961,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.14.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.011971473693848,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.14.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.011971473693848,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.15.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.368551015853882,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.15.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.116179943084717,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.15.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.116179943084717,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.15.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 15.624053955078125,
+      "weight_max_abs": 0.14224055409431458,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.15.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.7757938504219055,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 118,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.15.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.177664756774902,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.15.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.9969260692596436,
+      "weight_max_abs": 0.11667097359895706,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.2.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.5278542041778564,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.2.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.251229763031006,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.2.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.251229763031006,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.2.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.282686710357666,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.2.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.6470696926116943,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.2.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.282686710357666,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.2.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.282686710357666,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.3.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.4146575927734375,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.3.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.3376383781433105,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.3.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.3376383781433105,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.3.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 12.505990982055664,
+      "weight_max_abs": 0.1153114065527916,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.3.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.7767558097839355,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 118,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.3.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.202159881591797,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.3.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.5930559635162354,
+      "weight_max_abs": 0.14236551523208618,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.4.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.036364793777466,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.4.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.121689319610596,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.4.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.121689319610596,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.4.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.224416255950928,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.4.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.0504796504974365,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.4.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.224416255950928,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.4.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 5.224416255950928,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.5.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.611232042312622,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.5.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.868492126464844,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.5.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.868492126464844,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.5.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 15.035715103149414,
+      "weight_max_abs": 0.13177141547203064,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.5.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.9221833348274231,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.5.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.956547260284424,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.5.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.185042381286621,
+      "weight_max_abs": 0.12172000110149384,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.6.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.9700660705566406,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.6.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.864625453948975,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.6.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.864625453948975,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.6.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.911815166473389,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.6.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 1.9230724573135376,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.6.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.911815166473389,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.6.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.911815166473389,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.7.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.4628703594207764,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.7.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.811877727508545,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.7.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.811877727508545,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.7.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 16.187721252441406,
+      "weight_max_abs": 0.11931939423084259,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.7.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.9567105770111084,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.7.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.835206031799316,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.7.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.7945189476013184,
+      "weight_max_abs": 0.11410225182771683,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.8.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 3.5142977237701416,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.8.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.66906213760376,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.8.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.66906213760376,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.8.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.681233882904053,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.8.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 1.8605802059173584,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.8.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.681233882904053,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.8.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.681233882904053,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.9.mlp.down_proj": {
+      "calls": 10,
+      "activation_max_abs": 2.919705867767334,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.9.mlp.gate_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.586888313293457,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.9.mlp.up_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.586888313293457,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.9.self_attn.k_proj": {
+      "calls": 10,
+      "activation_max_abs": 12.276680946350098,
+      "weight_max_abs": 0.13201016187667847,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.lm_expert.layers.9.self_attn.o_proj": {
+      "calls": 10,
+      "activation_max_abs": 0.8881478309631348,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.9.self_attn.q_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.615180492401123,
+      "weight_max_abs": 0.06640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.lm_expert.layers.9.self_attn.v_proj": {
+      "calls": 10,
+      "activation_max_abs": 4.345005035400391,
+      "weight_max_abs": 0.11827193945646286,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.connector.modality_projection.proj": {
+      "calls": 1,
+      "activation_max_abs": 22.878366470336914,
+      "weight_max_abs": 0.193359375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.0.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 11.381742477416992,
+      "weight_max_abs": 3.0,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.0.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.3955209255218506,
+      "weight_max_abs": 3.921875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.0.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.3955209255218506,
+      "weight_max_abs": 2.484375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.8548808097839355,
+      "weight_max_abs": 3.671875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 0.30118557810783386,
+      "weight_max_abs": 2.46875,
+      "activation_e8m0_code": 117,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.8548808097839355,
+      "weight_max_abs": 4.59375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.8548808097839355,
+      "weight_max_abs": 0.43359375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.1.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.867430686950684,
+      "weight_max_abs": 4.0,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.1.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 0.873230516910553,
+      "weight_max_abs": 2.28125,
+      "activation_e8m0_code": 118,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.1.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 0.873230516910553,
+      "weight_max_abs": 1.9140625,
+      "activation_e8m0_code": 118,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.25302791595459,
+      "weight_max_abs": 2.65625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.2323299646377563,
+      "weight_max_abs": 2.9375,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.25302791595459,
+      "weight_max_abs": 1.4765625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.1.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.25302791595459,
+      "weight_max_abs": 0.875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.10.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 7.369255065917969,
+      "weight_max_abs": 3.296875,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.10.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.669771194458008,
+      "weight_max_abs": 1.84375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.10.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.669771194458008,
+      "weight_max_abs": 1.9296875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.3272223472595215,
+      "weight_max_abs": 1.359375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.0729615688323975,
+      "weight_max_abs": 4.46875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.3272223472595215,
+      "weight_max_abs": 2.109375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.10.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.3272223472595215,
+      "weight_max_abs": 1.46875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.11.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.638286590576172,
+      "weight_max_abs": 2.34375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.11.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.358370542526245,
+      "weight_max_abs": 2.3125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.11.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.358370542526245,
+      "weight_max_abs": 2.609375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.990524768829346,
+      "weight_max_abs": 1.8359375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.3270833492279053,
+      "weight_max_abs": 1.484375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.990524768829346,
+      "weight_max_abs": 2.15625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.11.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.990524768829346,
+      "weight_max_abs": 0.6953125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.12.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.1342363357543945,
+      "weight_max_abs": 2.5625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.12.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.367495536804199,
+      "weight_max_abs": 1.65625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.12.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.367495536804199,
+      "weight_max_abs": 2.21875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.379765510559082,
+      "weight_max_abs": 1.375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.5308802127838135,
+      "weight_max_abs": 1.984375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.379765510559082,
+      "weight_max_abs": 2.78125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.12.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.379765510559082,
+      "weight_max_abs": 0.67578125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.13.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 86.47817993164062,
+      "weight_max_abs": 5.40625,
+      "activation_e8m0_code": 125,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.13.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 7.508854866027832,
+      "weight_max_abs": 2.34375,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.13.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 7.508854866027832,
+      "weight_max_abs": 4.375,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.344286918640137,
+      "weight_max_abs": 1.1171875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.957045555114746,
+      "weight_max_abs": 3.40625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.344286918640137,
+      "weight_max_abs": 3.203125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.13.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.344286918640137,
+      "weight_max_abs": 1.2734375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.14.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.491733074188232,
+      "weight_max_abs": 4.03125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.14.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.7958452701568604,
+      "weight_max_abs": 1.9765625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.14.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.7958452701568604,
+      "weight_max_abs": 1.84375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.246585845947266,
+      "weight_max_abs": 1.953125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.235532283782959,
+      "weight_max_abs": 3.953125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.246585845947266,
+      "weight_max_abs": 2.484375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.14.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.246585845947266,
+      "weight_max_abs": 0.69921875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.15.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.029112339019775,
+      "weight_max_abs": 3.078125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.15.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.476667881011963,
+      "weight_max_abs": 2.25,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.15.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.476667881011963,
+      "weight_max_abs": 2.296875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.472175598144531,
+      "weight_max_abs": 1.359375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.5782501697540283,
+      "weight_max_abs": 5.78125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.472175598144531,
+      "weight_max_abs": 2.03125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.15.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.472175598144531,
+      "weight_max_abs": 0.671875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.2.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.889926910400391,
+      "weight_max_abs": 3.703125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.2.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.1838326454162598,
+      "weight_max_abs": 1.6328125,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.2.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.1838326454162598,
+      "weight_max_abs": 1.5234375,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.9257140159606934,
+      "weight_max_abs": 3.375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.3587636947631836,
+      "weight_max_abs": 1.796875,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.9257140159606934,
+      "weight_max_abs": 2.921875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.2.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.9257140159606934,
+      "weight_max_abs": 0.609375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.3.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 161.99742126464844,
+      "weight_max_abs": 5.03125,
+      "activation_e8m0_code": 126,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.3.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.3609371185302734,
+      "weight_max_abs": 4.375,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.3.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.3609371185302734,
+      "weight_max_abs": 2.171875,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.681896209716797,
+      "weight_max_abs": 1.53125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.2534444332122803,
+      "weight_max_abs": 2.234375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.681896209716797,
+      "weight_max_abs": 1.65625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.3.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.681896209716797,
+      "weight_max_abs": 0.59375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.4.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.53430700302124,
+      "weight_max_abs": 3.609375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.4.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.4191524982452393,
+      "weight_max_abs": 1.9609375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.4.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.4191524982452393,
+      "weight_max_abs": 1.8046875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.5172157287597656,
+      "weight_max_abs": 2.296875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.8684477806091309,
+      "weight_max_abs": 3.09375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.5172157287597656,
+      "weight_max_abs": 2.75,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.4.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.5172157287597656,
+      "weight_max_abs": 0.609375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.5.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.9622416496276855,
+      "weight_max_abs": 3.28125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.5.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.0516655445098877,
+      "weight_max_abs": 1.78125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.5.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.0516655445098877,
+      "weight_max_abs": 1.5234375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.986692428588867,
+      "weight_max_abs": 2.453125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.876215934753418,
+      "weight_max_abs": 1.921875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.986692428588867,
+      "weight_max_abs": 2.609375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.5.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.986692428588867,
+      "weight_max_abs": 0.69140625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.6.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.7521309852600098,
+      "weight_max_abs": 3.46875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.6.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.1482386589050293,
+      "weight_max_abs": 2.203125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.6.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.1482386589050293,
+      "weight_max_abs": 3.03125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.32650089263916,
+      "weight_max_abs": 1.7421875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.126363754272461,
+      "weight_max_abs": 3.03125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.32650089263916,
+      "weight_max_abs": 2.015625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.6.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.32650089263916,
+      "weight_max_abs": 0.82421875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.7.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.903684139251709,
+      "weight_max_abs": 3.734375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.7.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.576699733734131,
+      "weight_max_abs": 1.703125,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.7.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.576699733734131,
+      "weight_max_abs": 1.7734375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.104006767272949,
+      "weight_max_abs": 1.5859375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.9064213037490845,
+      "weight_max_abs": 2.640625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.104006767272949,
+      "weight_max_abs": 2.03125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.7.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 4.104006767272949,
+      "weight_max_abs": 0.81640625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.8.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.284438610076904,
+      "weight_max_abs": 3.546875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.8.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.5208609104156494,
+      "weight_max_abs": 1.9921875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.8.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.5208609104156494,
+      "weight_max_abs": 1.59375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.9913995265960693,
+      "weight_max_abs": 1.578125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.0514779090881348,
+      "weight_max_abs": 3.484375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.9913995265960693,
+      "weight_max_abs": 2.0,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.8.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.9913995265960693,
+      "weight_max_abs": 0.6796875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.9.mlp.down_proj": {
+      "calls": 1,
+      "activation_max_abs": 6.212515830993652,
+      "weight_max_abs": 3.546875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.9.mlp.gate_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.630556583404541,
+      "weight_max_abs": 1.6015625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.9.mlp.up_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.630556583404541,
+      "weight_max_abs": 3.4375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.148562908172607,
+      "weight_max_abs": 1.359375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 119
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.o_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.094255208969116,
+      "weight_max_abs": 4.375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 121
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.148562908172607,
+      "weight_max_abs": 1.7890625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 120
+    },
+    "vlm_with_expert.vlm.model.text_model.layers.9.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 5.148562908172607,
+      "weight_max_abs": 0.6484375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 13.630349159240723,
+      "weight_max_abs": 0.30859375,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 10.97803020477295,
+      "weight_max_abs": 0.263671875,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 9.629186630249023,
+      "weight_max_abs": 0.3046875,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.200016498565674,
+      "weight_max_abs": 0.34765625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 9.629186630249023,
+      "weight_max_abs": 0.302734375,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 9.629186630249023,
+      "weight_max_abs": 0.1953125,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 21.760498046875,
+      "weight_max_abs": 0.291015625,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 4.241324424743652,
+      "weight_max_abs": 0.423828125,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 13.842964172363281,
+      "weight_max_abs": 0.34765625,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.301513433456421,
+      "weight_max_abs": 0.2119140625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 13.842964172363281,
+      "weight_max_abs": 0.333984375,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.1.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 13.842964172363281,
+      "weight_max_abs": 0.1279296875,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 79.7701187133789,
+      "weight_max_abs": 0.16015625,
+      "activation_e8m0_code": 125,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 19.03706169128418,
+      "weight_max_abs": 0.177734375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 41.8848876953125,
+      "weight_max_abs": 0.1904296875,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.2534775733947754,
+      "weight_max_abs": 0.1396484375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 41.8848876953125,
+      "weight_max_abs": 0.15625,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.10.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 41.8848876953125,
+      "weight_max_abs": 0.10595703125,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 77.50052642822266,
+      "weight_max_abs": 0.1728515625,
+      "activation_e8m0_code": 125,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 81.71803283691406,
+      "weight_max_abs": 0.5078125,
+      "activation_e8m0_code": 125,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 42.202423095703125,
+      "weight_max_abs": 0.1796875,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.464829683303833,
+      "weight_max_abs": 0.275390625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 42.202423095703125,
+      "weight_max_abs": 0.16796875,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.11.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 42.202423095703125,
+      "weight_max_abs": 0.1328125,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 22.006240844726562,
+      "weight_max_abs": 0.26953125,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 3.9595580101013184,
+      "weight_max_abs": 0.4296875,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 26.2421932220459,
+      "weight_max_abs": 0.259765625,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.998073101043701,
+      "weight_max_abs": 0.166015625,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 26.2421932220459,
+      "weight_max_abs": 0.220703125,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.2.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 26.2421932220459,
+      "weight_max_abs": 0.140625,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 24.093338012695312,
+      "weight_max_abs": 0.421875,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 5.386870384216309,
+      "weight_max_abs": 0.369140625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.29463005065918,
+      "weight_max_abs": 0.2314453125,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.3826255798339844,
+      "weight_max_abs": 0.1474609375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.29463005065918,
+      "weight_max_abs": 0.142578125,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.3.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.29463005065918,
+      "weight_max_abs": 0.1708984375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 25.094860076904297,
+      "weight_max_abs": 0.365234375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 9.113508224487305,
+      "weight_max_abs": 0.384765625,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 28.294139862060547,
+      "weight_max_abs": 0.2060546875,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.062497854232788,
+      "weight_max_abs": 0.201171875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 28.294139862060547,
+      "weight_max_abs": 0.1455078125,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.4.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 28.294139862060547,
+      "weight_max_abs": 0.11376953125,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 29.05823516845703,
+      "weight_max_abs": 0.455078125,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 30.843883514404297,
+      "weight_max_abs": 0.44140625,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 20.68488883972168,
+      "weight_max_abs": 0.2001953125,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 3.847381353378296,
+      "weight_max_abs": 0.1650390625,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 20.68488883972168,
+      "weight_max_abs": 0.166015625,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.5.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 20.68488883972168,
+      "weight_max_abs": 0.09912109375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 25.397329330444336,
+      "weight_max_abs": 0.3515625,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 10.25039291381836,
+      "weight_max_abs": 0.447265625,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 118
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.337247848510742,
+      "weight_max_abs": 0.205078125,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.063873052597046,
+      "weight_max_abs": 0.23046875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.337247848510742,
+      "weight_max_abs": 0.15234375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.6.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.337247848510742,
+      "weight_max_abs": 0.08447265625,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 27.980257034301758,
+      "weight_max_abs": 0.1533203125,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 7.791229248046875,
+      "weight_max_abs": 0.427734375,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.008996963500977,
+      "weight_max_abs": 0.2099609375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.3714993000030518,
+      "weight_max_abs": 0.1591796875,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.008996963500977,
+      "weight_max_abs": 0.169921875,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.7.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 24.008996963500977,
+      "weight_max_abs": 0.115234375,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 26.75859832763672,
+      "weight_max_abs": 0.1494140625,
+      "activation_e8m0_code": 123,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 5.303095817565918,
+      "weight_max_abs": 0.3984375,
+      "activation_e8m0_code": 121,
+      "weight_e8m0_code": 117
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 29.85189437866211,
+      "weight_max_abs": 0.17578125,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 1.615904688835144,
+      "weight_max_abs": 0.0927734375,
+      "activation_e8m0_code": 119,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 29.85189437866211,
+      "weight_max_abs": 0.1484375,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.8.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 29.85189437866211,
+      "weight_max_abs": 0.08837890625,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 115
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.mlp.fc1": {
+      "calls": 1,
+      "activation_max_abs": 38.987213134765625,
+      "weight_max_abs": 0.16015625,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.mlp.fc2": {
+      "calls": 1,
+      "activation_max_abs": 11.981937408447266,
+      "weight_max_abs": 0.205078125,
+      "activation_e8m0_code": 122,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.k_proj": {
+      "calls": 1,
+      "activation_max_abs": 35.20395278930664,
+      "weight_max_abs": 0.1572265625,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.out_proj": {
+      "calls": 1,
+      "activation_max_abs": 2.209928512573242,
+      "weight_max_abs": 0.18359375,
+      "activation_e8m0_code": 120,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.q_proj": {
+      "calls": 1,
+      "activation_max_abs": 35.20395278930664,
+      "weight_max_abs": 0.125,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    },
+    "vlm_with_expert.vlm.model.vision_model.encoder.layers.9.self_attn.v_proj": {
+      "calls": 1,
+      "activation_max_abs": 35.20395278930664,
+      "weight_max_abs": 0.12890625,
+      "activation_e8m0_code": 124,
+      "weight_e8m0_code": 116
+    }
+  },
+  "source_flow_trajectory": {
+    "steps": 10,
+    "shape": [
+      10,
+      1,
+      50,
+      32
+    ],
+    "sha256": "a62d6b38eda265b3f02ad395f5d87d54ba63ec0a7a148ca20b33f97574e2887b"
+  },
+  "source_quantization_only": true,
+  "atlas_execution_verified": false,
+  "whole_action_chunk_compiled": false
+}

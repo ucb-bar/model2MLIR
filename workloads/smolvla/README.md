@@ -72,6 +72,23 @@ error, both relative to the source RMS. These are source-quantization and
 capture results. They do not establish Atlas compilation, numerical equality
 on the target, or physical execution.
 
+Small committed evidence for that run is in
+[`fixtures/full_session_seed0`](fixtures/full_session_seed0): exact per-site
+scale choices and input hashes, source session contract, numerical quality,
+and a file index for the generated bundle. The bundle's large model and
+weight files remain task-local. `capture_bundle_index.json` is an evidence
+index, not a standalone bundle.
+
+`export_full_session_gate.py --plan fixtures/full_session_seed0/plan.json
+--out "$TMPDIR/gate-full-session-n128" --n 128` records the first flow step's
+pretrained M50×N128×K720 gate activation and TorchAO-packed weights. The
+committed [`gate_n128.npz`](fixtures/full_session_seed0/gate_n128.npz) and
+[`gate_n128_receipt.json`](fixtures/full_session_seed0/gate_n128_receipt.json)
+are bound to the full-session scale pair 121/115, with independent FP8 byte
+checks. This is a source fixture for compiler-generated kernels; the existing
+MXU0-domain 122/116 gate panel and any ablations based on it are separate
+quantizations.
+
 The two neural stage bundles each carry about 705 MiB of packed weights.
 Their prefix KV cache alone is 4,628,480 bytes in source FP32, exceeding the
 bringup chip's 1 MiB VMEM even if reduced to one byte per element. A physical
