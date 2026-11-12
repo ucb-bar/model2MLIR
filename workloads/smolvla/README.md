@@ -223,3 +223,26 @@ numerical gate. Consumers must treat `quantized_contractions_remaining` as a
 refusal gate for an all-W8A8 claim. A full session also requires an independent
 numerical reference, host/device partition and transfer checks, and target
 execution.
+
+### Full vision q projection MXU1 oracle
+
+`vision_mxu1_dense_oracle.c` checks the captured layer 0 q projection's
+1024×768×768 bias-free contraction. It reads the exact captured FP8 A and W
+arrays as row-major bytes, evaluates each K32 step using the MXU1 cap448
+BF16-seeded arithmetic, and applies the source's signed exponents −5 and −10.
+This is a host verification oracle; Merlin and Atlas-MLIR generate the device
+program. The pinned input hashes, oracle output hash, and full dense
+`npu_model` comparison are recorded in
+`fixtures/full_session_seed0/vision_qproj_mxu1_oracle_receipt.json`.
+
+To reproduce from the two raw FP8 arrays extracted from the captured NPZ:
+
+```sh
+gcc -O3 -fopenmp -std=c11 -Wall -Wextra -Werror \
+  workloads/smolvla/vision_mxu1_dense_oracle.c -o vision_mxu1_dense_oracle
+OMP_NUM_THREADS=12 ./vision_mxu1_dense_oracle activation.fp8 weight.fp8 output.bf16
+sha256sum output.bf16
+```
+
+The receipt covers the contraction and output exponent restoration. It does not
+include the q projection bias or claim full model equivalence.
