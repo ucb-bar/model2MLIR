@@ -44,6 +44,42 @@ to their producers. Only RoPE preparation may use host numerical arithmetic;
 every host transfer is an explicit measured boundary. Neither panel recipe
 licenses host FP8 repacking or host arithmetic between device operations.
 
+## Pinned full-session Atlas TorchAO capture
+
+`plan_atlas_quantization.py` calibrates every Linear reached by one pinned
+pretrained prefix and ten recurrent flow steps. It chooses the smallest legal
+E8M0 scale code from observed activation and weight maxima, records the exact
+per-module choices, and runs the `atlas_e8m0_fp8_linear` TorchAO transform.
+The language-model output head is the one uncalled Linear in this action
+session; its FQN is explicitly left unquantized and must stay uncalled.
+
+From this repository root, with the pinned checkpoint already cached and the
+SmolVLA environment installed:
+
+```bash
+export M2M_SMOLVLA_PRETRAINED=1 M2M_SMOLVLA_SESSION=e2e
+export HF_HOME=/path/to/pinned/huggingface-cache
+PYTHONDONTWRITEBYTECODE=1 python workloads/smolvla/plan_atlas_quantization.py \
+  --out "$TMPDIR/smolvla-atlas-quantized" --seed 0 --threads 8 --capture
+```
+
+The output includes `plan.json`, three stage bundles, a bundle-integrity
+receipt, and `quantization_quality.json` comparing the full ten-step quantized
+eager trajectory against the source trajectory. The synthetic seed-0 capture
+selected 302 Linear modules (186 prefix, 116 flow), with zero opaque operations
+in model2MLIR. It yielded 2.32% trajectory RMS error and 4.08% last-step RMS
+error, both relative to the source RMS. These are source-quantization and
+capture results. They do not establish Atlas compilation, numerical equality
+on the target, or physical execution.
+
+The two neural stage bundles each carry about 705 MiB of packed weights.
+Their prefix KV cache alone is 4,628,480 bytes in source FP32, exceeding the
+bringup chip's 1 MiB VMEM even if reduced to one byte per element. A physical
+no-DRAM run therefore needs compiler-generated streamed phases with explicit
+state and transfer receipts; it cannot treat either stage bundle as a resident
+board program. VPU activation packing remains in the captured graph, while
+immutable packed weights are produced once by TorchAO.
+
 smolVLA `VLAFlowMatching`: SmolVLM2-500M backbone + action expert (~0.45B params).
 Capture unit: one flow-matching `denoise_step` (prefix pass + one expert pass), with one camera.
 

@@ -7,11 +7,25 @@ the target still owns the physical FP8 bytes and contraction lowering.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
 import torch
 from torch import nn
+
+
+def scale_code(max_abs: float) -> int:
+    """Smallest legal E8M0 code covering a finite tensor maximum."""
+    if not math.isfinite(max_abs) or max_abs < 0:
+        raise ValueError("Atlas calibration contains a nonfinite maximum")
+    if max_abs == 0:
+        return 127
+    raw = math.ceil(127 + math.log2(max_abs / 448.0))
+    code = max(95, min(159, raw))
+    if max_abs * (2.0 ** (127 - code)) > 448.0:
+        raise ValueError("Atlas E8M0 code range cannot cover source tensor")
+    return code
 
 
 def atlas_fp8pack_tensor(source: torch.Tensor, scale_code: int) -> torch.Tensor:
@@ -32,6 +46,17 @@ def atlas_fp8pack_tensor(source: torch.Tensor, scale_code: int) -> torch.Tensor:
     return torch.where(packed.float() == 0, zero, packed)
 
 
+@dataclass(frozen=True)
+class _WeightDtypeOnly:
+    """Expose source dtype to models that inspect ``linear.weight.dtype``.
+
+    The original full-sized weight is absent. Any attempted tensor use fails
+    instead of silently reading a dequantized or empty substitute.
+    """
+
+    dtype: torch.dtype
+
+
 class AtlasE8M0Linear(nn.Module):
     """Linear with static FP8 weight and runtime BF16/E8M0 activation pack."""
 
@@ -39,6 +64,7 @@ class AtlasE8M0Linear(nn.Module):
         super().__init__()
         self.activation_code = activation_code
         self.weight_code = weight_code
+        self.source_weight_dtype = original.weight.dtype
         with torch.no_grad():
             packed = atlas_fp8pack_tensor(original.weight.detach().float(), weight_code)
         self.register_buffer("weight_fp8", packed)
@@ -47,6 +73,10 @@ class AtlasE8M0Linear(nn.Module):
         else:
             self.register_buffer("bias", original.bias.detach().clone())
 
+    @property
+    def weight(self) -> _WeightDtypeOnly:
+        return _WeightDtypeOnly(self.source_weight_dtype)
+
     def forward(self, source: torch.Tensor) -> torch.Tensor:
         activation = atlas_fp8pack_tensor(source.float(), self.activation_code)
         activation = activation.float() * (2.0 ** (self.activation_code - 127))
@@ -54,8 +84,10 @@ class AtlasE8M0Linear(nn.Module):
         return nn.functional.linear(activation, weight, self.bias)
 
 
-def apply_atlas_e8m0_linear(model: nn.Module, selected: Any) -> nn.Module:
-    """Apply a strict per-FQN TorchAO selection to every selected Linear."""
+def apply_atlas_e8m0_linear(
+    model: nn.Module, selected: Any, *, unselected: Any = (),
+) -> nn.Module:
+    """Quantize selected Linear sites after an explicit complete FQN census."""
     try:
         from torchao.core.config import AOBaseConfig
         from torchao.quantization import quantize_, register_quantize_module_handler
@@ -66,11 +98,18 @@ def apply_atlas_e8m0_linear(model: nn.Module, selected: Any) -> nn.Module:
         raise TypeError("Atlas E8M0 needs scale_codes_by_module")
     candidates = {name: module for name, module in model.named_modules()
                   if isinstance(module, nn.Linear)}
-    if set(selected) != set(candidates):
+    if not isinstance(unselected, (list, tuple)) or any(
+        not isinstance(name, str) for name in unselected
+    ) or len(set(unselected)) != len(unselected):
+        raise TypeError("Atlas E8M0 unselected modules need distinct FQNs")
+    unselected_names = set(unselected)
+    if set(selected) & unselected_names:
+        raise ValueError("Atlas E8M0 selected and unselected Linear sites overlap")
+    if set(selected) | unselected_names != set(candidates):
         raise ValueError(
             "Atlas E8M0 Linear census differs: "
-            f"missing={sorted(set(candidates) - set(selected))}, "
-            f"extra={sorted(set(selected) - set(candidates))}"
+            f"missing={sorted(set(candidates) - set(selected) - unselected_names)}, "
+            f"extra={sorted((set(selected) | unselected_names) - set(candidates))}"
         )
 
     @dataclass
