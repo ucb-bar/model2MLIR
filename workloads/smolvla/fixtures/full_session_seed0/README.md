@@ -92,3 +92,19 @@ FP32 Linear output. RMSE is `0.02083`, `0.01893`, and `0.02553`,
 respectively. These are numerical admission diagnostics, not npu_model or
 hardware latency measurements. The receipt SHA-256 is
 `5adf8d388c2b05f683707d6916935cb0a1c9d5babd638625952e7cdc55c750c7`.
+
+`attention_operands_receipt.json` pins the first-flow QK and PV operand
+planes in each of the 16 expert attention layers. It records actual shapes,
+raw source hashes, BF16 maxima, independently chosen static E8M0 codes
+(both one code per operand and per-head alternatives), packed FP8 hashes,
+original source graph QK/PV regions, masks, and FP32 score, probability, and
+PV references. Eight layers have 163 keys and eight have 113. Each QK/PV
+result was recomputed exactly from the observed source operands; two
+replays gave identical receipt SHA-256
+`a6315a41f184a34e8978ad5fda01505b653ed7e7a8d86f3abcc9ffbcc46ca3ad`.
+The 35 MiB operand NPZ stays in the managed task `.tmp` with SHA-256
+`ea19b46cbae1d9e2641596b3f2d3aa08432d1f2e92da1ad12ece3a3037af4f59`.
+Run the replay entrypoint with `--scope all_attention_operands` to
+regenerate it. The attention inputs are FP32 in the TorchAO source;
+these new FP8 codes are a candidate Atlas policy, not existing source
+quantization or target numerical parity.

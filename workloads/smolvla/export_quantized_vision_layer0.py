@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
+import re
 import struct
 from pathlib import Path
 
@@ -231,6 +233,162 @@ def capture_all_site_digests(
     print(path, file_sha(path), plan["quantization_id"])
 
 
+def attention_scale_code(values: torch.Tensor) -> tuple[int, float, float]:
+    """Choose a static E8M0 code independently from the BF16 operand range."""
+    value = values.float()
+    if not bool(torch.isfinite(value).all()):
+        raise ValueError("nonfinite attention contraction operand")
+    maximum = float(value.abs().max())
+    bf16_maximum = float(value.to(torch.bfloat16).float().abs().max())
+    code = 127 if bf16_maximum == 0 else math.ceil(
+        127 + math.log2(bf16_maximum / 448.0)
+    )
+    code = max(95, min(159, code))
+    if bf16_maximum * 2.0 ** (127 - code) > 448.0:
+        raise ValueError("attention operand exceeds the selected Atlas FP8 scale")
+    return code, maximum, bf16_maximum
+
+
+def capture_all_attention_operands(
+    capture, plan: dict, args, prefix: Path, flow: Path, input_hashes: list[str]
+) -> None:
+    """Capture QK/PV operands and static scale policy for all 16 flow layers."""
+    arrays: dict[str, np.ndarray] = {}
+    records: list[dict] = []
+    model_path = flow / "model.mlir"
+    graph_lines = [line.strip() for line in model_path.read_text().splitlines()
+                   if "linalg.generic" in line and 'prov.op = "batch_matmul"' in line]
+    if len(graph_lines) != 32:
+        raise ValueError("source flow graph does not have 16 QK/PV contraction pairs")
+    original = capture.model.vlm_with_expert.eager_attention_forward
+
+    def record_tensor(layer: int, name: str, tensor: torch.Tensor, *, quantize: bool) -> dict:
+        value = tensor.detach().cpu().contiguous().float()
+        raw = value.numpy().copy()
+        arrays[f"layer{layer:02d}_{name}_f32"] = raw
+        result = {"shape": list(raw.shape), "dtype": "float32", "sha256": sha(raw.tobytes())}
+        if quantize:
+            code, maximum, bf16_maximum = attention_scale_code(value)
+            packed = atlas_fp8pack_tensor(value, code).contiguous().view(torch.uint8).numpy().copy()
+            independent = independent_pack(raw, code)
+            if not np.array_equal(packed, independent):
+                raise ValueError(f"attention layer{layer} {name} FP8 packing differs")
+            arrays[f"layer{layer:02d}_{name}_fp8"] = packed
+            per_head_codes = [attention_scale_code(value[head])[0] for head in range(15)]
+            result.update({
+                "maximum_abs_f32": maximum,
+                "maximum_abs_bf16": bf16_maximum,
+                "static_e8m0_code": code,
+                "static_exponent": code - 127,
+                "per_head_static_e8m0_codes": per_head_codes,
+                "fp8_sha256": sha(packed.tobytes()),
+            })
+        return result
+
+    def observe_attention(*values, **kwargs):
+        layer = len(records)
+        if kwargs or len(values) != 6 or layer >= 16:
+            raise ValueError("expert attention call order or signature changed")
+        mask, batch, head_dim, query, key, value = values
+        if (batch != 1 or head_dim != 64 or query.shape != (1, 50, 15, 64)
+                or key.shape[:1] != (1,) or key.shape[2:] != (5, 64)
+                or value.shape != key.shape or mask.shape != (1, 50, key.shape[1])
+                or key.shape[1] not in (113, 163)):
+            raise ValueError(f"expert attention layer{layer} tensor shapes changed")
+        softmax_record = {}
+        original_softmax = nn.functional.softmax
+
+        def observed_softmax(source, *soft_args, **soft_kwargs):
+            result = original_softmax(source, *soft_args, **soft_kwargs)
+            if softmax_record:
+                raise ValueError(f"expert attention layer{layer} has repeated softmax")
+            softmax_record.update(scores=source.detach().cpu().clone(),
+                                  probabilities=result.detach().cpu().clone())
+            return result
+
+        nn.functional.softmax = observed_softmax
+        try:
+            output = original(*values)
+        finally:
+            nn.functional.softmax = original_softmax
+        if set(softmax_record) != {"scores", "probabilities"}:
+            raise ValueError(f"expert attention layer{layer} lacks source softmax")
+        sequence = key.shape[1]
+        key_full = key[:, :, :, None, :].expand(1, sequence, 5, 3, 64).reshape(1, sequence, 15, 64)
+        value_full = value[:, :, :, None, :].expand(1, sequence, 5, 3, 64).reshape(1, sequence, 15, 64)
+        q = query.float().transpose(1, 2)[0]
+        k = key_full.float().transpose(1, 2).transpose(2, 3)[0]
+        v = value_full.permute(0, 2, 1, 3)[0]
+        probability = softmax_record["probabilities"][0]
+        scored = torch.matmul(q, k) * (64 ** -0.5)
+        masked = torch.where(mask[0, None], scored, torch.finfo(scored.dtype).min)
+        pv = torch.matmul(probability.to(v.dtype), v)
+        if (not torch.equal(masked, softmax_record["scores"][0])
+                or not torch.equal(pv.permute(1, 0, 2).reshape(1, 50, 960), output)):
+            raise ValueError(f"expert attention layer{layer} QK/PV recomputation differs")
+        qk_line, pv_line = graph_lines[2 * layer:2 * layer + 2]
+        qk_region = re.search(r'prov.region_id = "([^"]+)"', qk_line)
+        pv_region = re.search(r'prov.region_id = "([^"]+)"', pv_line)
+        if qk_region is None or pv_region is None:
+            raise ValueError(f"expert attention layer{layer} lacks source graph regions")
+        site = {"layer": layer, "source_graph": {
+            "qk": {"region_id": qk_region.group(1), "line_sha256": sha(qk_line.encode())},
+            "pv": {"region_id": pv_region.group(1), "line_sha256": sha(pv_line.encode())},
+        }, "mask": {"shape": list(mask.shape), "sha256": sha(tensor_bytes(mask)),
+                      "unmasked_positions": int(mask.sum()),
+                      "total_positions": int(mask.numel())},
+                "qk_scale": 64 ** -0.5,
+                "qk_lhs": record_tensor(layer, "qk_lhs", q, quantize=True),
+                "qk_rhs": record_tensor(layer, "qk_rhs", k, quantize=True),
+                "pv_lhs": record_tensor(layer, "pv_lhs", probability, quantize=True),
+                "pv_rhs": record_tensor(layer, "pv_rhs", v, quantize=True),
+                "masked_scores": record_tensor(layer, "masked_scores", masked, quantize=False),
+                "softmax_probabilities": record_tensor(layer, "softmax_probabilities", probability,
+                                                        quantize=False),
+                "pv_output": record_tensor(layer, "pv_output", pv, quantize=False),
+                "layer_output_sha256": sha(tensor_bytes(output))}
+        records.append(site)
+        return output
+
+    with torch.inference_mode():
+        runtime = capture.external_runtime_session()
+        flow_program = runtime.programs[1]
+        with np.load(flow / "inputs.npz") as saved_flow:
+            for index, value in enumerate(flow_program.inputs):
+                if not np.array_equal(value.numpy(), saved_flow[f"in{index}"]):
+                    raise ValueError(f"expert flow input {index} differs from pinned session")
+        capture.model.vlm_with_expert.eager_attention_forward = observe_attention
+        try:
+            first_flow = flow_program.module(*flow_program.inputs)[0]
+        finally:
+            capture.model.vlm_with_expert.eager_attention_forward = original
+        with np.load(flow / "session_goldens.npz") as source:
+            if not np.array_equal(first_flow.numpy(), source["actions"][0]):
+                raise ValueError("expert first flow output differs from pinned session")
+    if len(records) != 16:
+        raise ValueError(f"expected 16 expert attention layers, found {len(records)}")
+    args.out.mkdir(parents=True)
+    fixture = args.out / "attention_operands.npz"
+    np.savez_compressed(fixture, **arrays)
+    receipt = {
+        "schema": "smolvla.atlas_torchao_expert_attention_operands.v1",
+        "scope": "source_first_flow_QK_PV_operands_and_static_scale_policy_not_atlas_execution",
+        "checkpoint": f"{_MODEL_ID}@{_MODEL_REVISION}",
+        "quantization_id": plan["quantization_id"],
+        "source_input_hashes": input_hashes,
+        "captured_prefix_inputs_sha256": file_sha(prefix / "inputs.npz"),
+        "captured_flow_inputs_sha256": file_sha(flow / "inputs.npz"),
+        "source_flow_model_mlir_sha256": file_sha(model_path),
+        "source_first_flow_sha256": sha(tensor_bytes(first_flow)),
+        "operand_fixture_sha256": file_sha(fixture),
+        "static_code_rule": "ceil(127+log2(max_abs_BF16/448)), clipped to [95,159] with range check",
+        "records": records,
+    }
+    path = args.out / "receipt.json"
+    path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    print(fixture, receipt["operand_fixture_sha256"], file_sha(path))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
@@ -240,7 +398,7 @@ def main() -> None:
     parser.add_argument(
         "--scope",
         choices=("vision_layer0", "language_layer0", "expert_q", "expert_qkv_attention",
-                 "all_site_digests"),
+                 "all_site_digests", "all_attention_operands"),
         default="vision_layer0",
     )
     args = parser.parse_args()
@@ -293,6 +451,9 @@ def main() -> None:
     capture.model = apply_quantization(capture.model, quant)
     if args.scope == "all_site_digests":
         capture_all_site_digests(capture, plan, args, prefix, flow, input_hashes)
+        return
+    if args.scope == "all_attention_operands":
+        capture_all_attention_operands(capture, plan, args, prefix, flow, input_hashes)
         return
     requested_modules = (
         VISION_MODULES
