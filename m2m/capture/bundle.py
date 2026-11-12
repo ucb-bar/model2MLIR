@@ -492,7 +492,10 @@ def write_bundle(mdl, inputs, out: str | Path, *, quant=None, capture_regions: b
         raise ValueError("ordinary quantization quality requires quant and no session; sessions use trajectory quality")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    mdl.eval()
+    # An ExportedProgram is already a frozen capture; PyTorch forbids calling
+    # eval() on it (and on its unlifted module). Keep its exact graph identity.
+    if not isinstance(mdl, torch.export.ExportedProgram):
+        mdl.eval()
     inputs = tuple(inputs)
 
     prequant_outputs = None
