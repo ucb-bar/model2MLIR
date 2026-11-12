@@ -15,6 +15,10 @@ source FP32 inputs/outputs, BF16 input words, independently verified FP8
 activation bytes, and archived TorchAO FP8 weight bytes. It also holds the
 actual post-RoPE head0 Q/K, V, mask, masked scores, softmax probabilities,
 and attention output for 50 queries and 163 keys.
+The boolean mask marks 6,925 of 8,150 score positions unmasked. In the
+first 32 queries, it marks 4,144 of 5,216 positions unmasked. Work counts
+for numerical attention operations must separate these source-valid score
+positions from masked positions that a device program may still issue.
 
 The replay checks all six original model inputs against `plan.json`, the
 five prefix inputs against the archived stage, the complete quantized prefix
