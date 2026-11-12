@@ -70,6 +70,13 @@
     "action_decode": 1
   },
   "format": "Atlas BF16 input, E8M0 scale, E4M3FN FP8 weight, BF16 output",
+  "torchao_transform_scope": "selected nn.Linear sites only; other source operators need separate Atlas lowering and numerical qualification",
+  "source_module_census": {
+    "Linear": 303,
+    "Conv2d": 1,
+    "LayerNorm": 25,
+    "Embedding": 2
+  },
   "activation_pack_location": "Atlas VPU at contraction boundary",
   "immutable_weight_pack_location": "TorchAO once before device upload",
   "selected_linear_count": 302,

@@ -90,11 +90,15 @@ def calibrate(capture) -> tuple[dict, dict, dict]:
             "activation_e8m0_code": codes[0],
             "weight_e8m0_code": codes[1],
         }
-    return {"selected": selected, "unselected": unselected, "sites": rows}, {
-        "steps": int(source_trajectory.shape[0]),
-        "shape": list(source_trajectory.shape),
-        "sha256": hashlib.sha256(source_trajectory.tobytes()).hexdigest(),
-    }, residency
+    return (
+        {"selected": selected, "unselected": unselected, "sites": rows},
+        {
+            "steps": int(source_trajectory.shape[0]),
+            "shape": list(source_trajectory.shape),
+            "sha256": hashlib.sha256(source_trajectory.tobytes()).hexdigest(),
+        },
+        residency,
+    )
 
 
 def quantization_quality(session: Path) -> dict:
@@ -150,6 +154,12 @@ def main() -> None:
     capture, _ = get_model_and_inputs()
     if not capture.full_checkpoint:
         raise ValueError("Atlas quantization needs the complete pinned checkpoint")
+    module_census = {
+        kind.__name__: sum(
+            isinstance(module, kind) for module in capture.model.modules()
+        )
+        for kind in (nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding)
+    }
     source_inputs = [
         {
             "shape": list(value.shape),
@@ -183,6 +193,8 @@ def main() -> None:
         },
         "schedule": {"prefix_encode": 1, "flow_denoise": 10, "action_decode": 1},
         "format": "Atlas BF16 input, E8M0 scale, E4M3FN FP8 weight, BF16 output",
+        "torchao_transform_scope": "selected nn.Linear sites only; other source operators need separate Atlas lowering and numerical qualification",
+        "source_module_census": module_census,
         "activation_pack_location": "Atlas VPU at contraction boundary",
         "immutable_weight_pack_location": "TorchAO once before device upload",
         "selected_linear_count": len(policy["selected"]),

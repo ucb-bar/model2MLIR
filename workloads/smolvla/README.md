@@ -52,6 +52,10 @@ E8M0 scale code from observed activation and weight maxima, records the exact
 per-module choices, and runs the `atlas_e8m0_fp8_linear` TorchAO transform.
 The language-model output head is the one uncalled Linear in this action
 session; its FQN is explicitly left unquantized and must stay uncalled.
+The policy is scoped to `nn.Linear`: the source model also has one Conv2d,
+25 LayerNorm, and two Embedding modules. Their compiler placement and
+numerical behavior require separate qualification; the policy receipt does
+not classify them as Atlas executable or host fallback.
 
 From this repository root, with the pinned checkpoint already cached and the
 SmolVLA environment installed:

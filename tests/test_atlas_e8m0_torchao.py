@@ -103,6 +103,9 @@ def test_pretrained_full_session_gate_fixture_binds_scale_plan_and_array_hashes(
     fixture = root / "gate_n128.npz"
     module = receipt["source_module"]
     assert receipt["quantization_id"] == plan["quantization_id"]
+    assert plan["source_module_census"] == {
+        "Linear": 303, "Conv2d": 1, "LayerNorm": 25, "Embedding": 2
+    }
     residency = plan["bringup_residency"]
     assert residency["source_bytes"] == 4_628_480
     assert residency["one_byte_per_element_bytes"] == 1_157_120
