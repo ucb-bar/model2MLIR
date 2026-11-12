@@ -103,6 +103,10 @@ def test_pretrained_full_session_gate_fixture_binds_scale_plan_and_array_hashes(
     fixture = root / "gate_n128.npz"
     module = receipt["source_module"]
     assert receipt["quantization_id"] == plan["quantization_id"]
+    residency = plan["bringup_residency"]
+    assert residency["source_bytes"] == 4_628_480
+    assert residency["one_byte_per_element_bytes"] == 1_157_120
+    assert residency["fits_in_vmem_at_one_byte_per_element"] is False
     assert plan["selected_scale_codes"][module] == [
         receipt["activation_e8m0_code"], receipt["weight_e8m0_code"]
     ] == [121, 115]

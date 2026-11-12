@@ -25,7 +25,7 @@ from m2m.capture.torchao_pipeline import QuantizationConfig
 UNREACHED_LINEAR = "vlm_with_expert.vlm.lm_head"
 
 
-def calibrate(capture) -> tuple[dict, dict]:
+def calibrate(capture) -> tuple[dict, dict, dict]:
     """Observe every Linear used by the exact prefix plus ten flow steps."""
     linears = {
         name: module
@@ -55,6 +55,16 @@ def calibrate(capture) -> tuple[dict, dict]:
                 or flow.steps != 10
             ):
                 raise ValueError("pinned SmolVLA action schedule changed")
+            prefix_cache = flow.inputs[1]
+            cache_elements = prefix_cache.numel()
+            residency = {
+                "prefix_kv_shape": list(prefix_cache.shape),
+                "source_dtype": str(prefix_cache.dtype),
+                "source_bytes": cache_elements * prefix_cache.element_size(),
+                "one_byte_per_element_bytes": cache_elements,
+                "vmem_capacity_bytes": 1 << 20,
+                "fits_in_vmem_at_one_byte_per_element": cache_elements <= (1 << 20),
+            }
             source_trajectory = capture_session_trajectory(
                 flow.module, flow.inputs, dict(flow.session or {})
             )
@@ -84,7 +94,7 @@ def calibrate(capture) -> tuple[dict, dict]:
         "steps": int(source_trajectory.shape[0]),
         "shape": list(source_trajectory.shape),
         "sha256": hashlib.sha256(source_trajectory.tobytes()).hexdigest(),
-    }
+    }, residency
 
 
 def quantization_quality(session: Path) -> dict:
@@ -150,7 +160,7 @@ def main() -> None:
         }
         for value in capture.inputs
     ]
-    policy, reference = calibrate(capture)
+    policy, reference, residency = calibrate(capture)
     identity = {
         "checkpoint": _MODEL_ID,
         "revision": _MODEL_REVISION,
@@ -182,6 +192,7 @@ def main() -> None:
         "selected_scale_codes": policy["selected"],
         "observations": policy["sites"],
         "source_flow_trajectory": reference,
+        "bringup_residency": residency,
         "source_quantization_only": True,
         "atlas_execution_verified": False,
         "whole_action_chunk_compiled": False,

@@ -3414,6 +3414,21 @@
     ],
     "sha256": "a62d6b38eda265b3f02ad395f5d87d54ba63ec0a7a148ca20b33f97574e2887b"
   },
+  "bringup_residency": {
+    "prefix_kv_shape": [
+      2,
+      16,
+      1,
+      113,
+      5,
+      64
+    ],
+    "source_dtype": "torch.float32",
+    "source_bytes": 4628480,
+    "one_byte_per_element_bytes": 1157120,
+    "vmem_capacity_bytes": 1048576,
+    "fits_in_vmem_at_one_byte_per_element": false
+  },
   "source_quantization_only": true,
   "atlas_execution_verified": false,
   "whole_action_chunk_compiled": false
