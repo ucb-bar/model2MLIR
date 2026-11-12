@@ -113,3 +113,22 @@ def test_native_source_view_preserves_packed_weights_and_eager_torchao_output():
     assert "atlas.qlinear.default" in targets
     with pytest.raises(ValueError, match="census"):
         native_view(nn.Sequential(nn.Linear(32, 32)), selected)
+
+
+def test_native_source_view_can_route_bias_to_separate_device_add():
+    torch.manual_seed(9)
+    model = nn.Sequential(nn.Linear(32, 32, bias=True)).eval()
+    selection = {"0": [121, 117]}
+    apply_quantization(model, QuantizationConfig(
+        scheme="atlas_e8m0_fp8_linear", extra_args={"scale_codes_by_module": selection},
+    ))
+    before = model[0].weight_fp8.contiguous().view(torch.uint8).clone()
+    receipt = native_view(model, selection, split_bias=True)
+    assert receipt["0"]["bias_route"] == "separate_f32_add"
+    assert torch.equal(before, model[0].weight_codes)
+    exported = torch.export.export(model, (torch.randn(2, 32),))
+    targets = [str(node.target) for node in exported.graph.nodes]
+    assert "atlas.qlinear.default" in targets
+    assert "aten.add.Tensor" in targets
+    qlinear = next(node for node in exported.graph.nodes if str(node.target) == "atlas.qlinear.default")
+    assert qlinear.args[4] is None

@@ -8,6 +8,7 @@ exact FP8 storage bytes and the selected static E8M0 scale codes.
 from __future__ import annotations
 
 import hashlib
+import operator
 from dataclasses import dataclass
 
 import torch
@@ -25,6 +26,9 @@ def quantize_act(
         raise ValueError("Atlas static activation quantizer policy differs")
     if not -32 <= static_exp <= 32:
         raise ValueError("Atlas static exponent is outside selected E8M0 code range")
+    bf16 = x.to(torch.bfloat16).float()
+    if not torch.isfinite(bf16).all():
+        raise ValueError("Atlas static activation contains nonfinite source values")
     code = atlas_fp8pack_tensor(x.float(), static_exp + 127).contiguous().view(torch.uint8)
     exponent = torch.tensor(static_exp, dtype=torch.int32, device=x.device)
     return code, exponent
@@ -57,6 +61,40 @@ def _fake_qlinear(x_codes, x_exp, w_codes, w_exp, bias, out_dtype, weight_format
     )
 
 
+def _decode(codes: torch.Tensor, exponent: torch.Tensor) -> torch.Tensor:
+    if codes.dtype != torch.uint8 or exponent.dtype != torch.int32:
+        raise ValueError("Atlas attention requires raw uint8 codes and signed i32 exponent")
+    return codes.contiguous().view(torch.float8_e4m3fn).float() * (2.0 ** int(exponent.item()))
+
+
+@torch.library.custom_op("atlas::qk_matmul", mutates_args=())
+def qk_matmul(q_codes: torch.Tensor, q_exp: torch.Tensor, k_codes: torch.Tensor,
+              k_exp: torch.Tensor) -> torch.Tensor:
+    """Source-view reference; Atlas target accumulation is qualified separately."""
+    return _decode(q_codes, q_exp) @ _decode(k_codes, k_exp).transpose(-1, -2)
+
+
+@qk_matmul.register_fake
+def _fake_qk_matmul(q_codes, q_exp, k_codes, k_exp):
+    return torch.empty((*q_codes.shape[:-1], k_codes.shape[-2]),
+                       dtype=torch.float32, device=q_codes.device)
+
+
+@torch.library.custom_op("atlas::pv_matmul", mutates_args=())
+def pv_matmul(p_codes: torch.Tensor, p_exp: torch.Tensor, vt_codes: torch.Tensor,
+              v_exp: torch.Tensor, pop_shift: int) -> torch.Tensor:
+    """Source-view reference with unfolded probability/value FP8 operands."""
+    if pop_shift != 0:
+        raise ValueError("Atlas native PV source view requires zero pop_shift")
+    return _decode(p_codes, p_exp) @ _decode(vt_codes, v_exp).transpose(-1, -2)
+
+
+@pv_matmul.register_fake
+def _fake_pv_matmul(p_codes, p_exp, vt_codes, v_exp, pop_shift):
+    return torch.empty((*p_codes.shape[:-1], vt_codes.shape[-2]),
+                       dtype=torch.float32, device=p_codes.device)
+
+
 @dataclass(frozen=True)
 class _WeightDtypeOnly:
     dtype: torch.dtype
@@ -65,13 +103,15 @@ class _WeightDtypeOnly:
 class AtlasNativeE8M0Linear(nn.Module):
     """Source operator view for one already packed TorchAO Linear site."""
 
-    def __init__(self, source: AtlasE8M0Linear, *, site: str, codes: tuple[int, int]):
+    def __init__(self, source: AtlasE8M0Linear, *, site: str, codes: tuple[int, int],
+                 split_bias: bool = False):
         super().__init__()
         if not isinstance(source, AtlasE8M0Linear) or (source.activation_code, source.weight_code) != codes:
             raise ValueError(f"Atlas E8M0 source site or scale code differs: {site}")
         self.site = site
         self.activation_code, self.weight_code = codes
         self.source_weight_dtype = source.source_weight_dtype
+        self.split_bias = split_bias
         raw = source.weight_fp8.detach().contiguous().view(torch.uint8)
         self.register_buffer("weight_codes", raw.clone())
         self.register_buffer("weight_scale_exp", torch.tensor(codes[1] - 127, dtype=torch.int32))
@@ -94,13 +134,15 @@ class AtlasNativeE8M0Linear(nn.Module):
             source.float(), "static", "tensor", "ref", self.activation_code - 127,
             "uint8", "", 1,
         )
-        return torch.ops.atlas.qlinear(
+        product = torch.ops.atlas.qlinear(
             codes, exponent, self.weight_codes, self.weight_scale_exp,
-            self.bias, "float32", "atlas_e4m3",
+            None if self.split_bias else self.bias, "float32", "atlas_e4m3",
         )
+        return product + self.bias if self.split_bias and self.bias is not None else product
 
 
-def native_view(model: nn.Module, selected: dict[str, tuple[int, int] | list[int]]) -> dict[str, dict]:
+def native_view(model: nn.Module, selected: dict[str, tuple[int, int] | list[int]],
+                *, split_bias: bool = False) -> dict[str, dict]:
     """Replace exactly the selected TorchAO Linear sites, returning byte receipts."""
     sites = {name: module for name, module in model.named_modules() if isinstance(module, AtlasE8M0Linear)}
     if set(sites) != set(selected):
@@ -111,7 +153,8 @@ def native_view(model: nn.Module, selected: dict[str, tuple[int, int] | list[int
                 or any(type(code) is not int or not 95 <= code <= 159 for code in codes)):
             raise ValueError(f"Atlas E8M0 native view has invalid scale pair: {name}")
         source = sites[name]
-        replacement = AtlasNativeE8M0Linear(source, site=name, codes=tuple(codes))
+        replacement = AtlasNativeE8M0Linear(source, site=name, codes=tuple(codes),
+                                            split_bias=split_bias)
         if not name:
             raise ValueError("root Linear replacement needs an explicit caller-owned module")
         parent_name, _, child_name = name.rpartition(".")
@@ -124,5 +167,107 @@ def native_view(model: nn.Module, selected: dict[str, tuple[int, int] | list[int
             "activation_code": codes[0],
             "activation_signed_exponent": codes[0] - 127,
             "weight_shape": list(replacement.weight_codes.shape),
+            "bias_route": "separate_f32_add" if split_bias and source.bias is not None else
+                          ("native_qlinear_bias" if source.bias is not None else "none"),
         }
     return receipts
+
+
+def native_attention_view(
+    program: torch.export.ExportedProgram,
+    *,
+    source_export_sha256: str,
+    policy: list[dict],
+) -> dict:
+    """Replace exactly policy-listed source attention matmuls with native ops.
+
+    The selected policy supplies source node IDs, site names, operand shapes,
+    and fixed E8M0 codes. The returned program has new target arithmetic; its
+    eager F32 result is a quality diagnostic, not an Atlas accumulator oracle.
+    """
+    from m2m.capture.trace import snapshot_exported_program
+
+    observed = snapshot_exported_program(program, stage="original")["sha256"]
+    if observed != source_export_sha256:
+        raise ValueError("attention source ExportedProgram differs from selected graph")
+    if not policy or any(not isinstance(row, dict) for row in policy):
+        raise ValueError("attention normalization requires a nonempty authored source policy")
+    selected = {row.get("node_id"): row for row in policy}
+    if len(selected) != len(policy) or any(not isinstance(key, str) for key in selected):
+        raise ValueError("attention normalization has duplicate or missing source node IDs")
+    nodes = [node for node in program.graph.nodes
+             if node.op == "call_function" and node.target == torch.ops.aten.matmul.default]
+    actual = {node.meta.get("_m2m_node_id") for node in nodes}
+    if actual != set(selected):
+        raise ValueError("attention policy does not cover the exact source matmul census")
+    roles = {}
+    graph = program.graph
+    for node in nodes:
+        row = selected[node.meta["_m2m_node_id"]]
+        site, kind = row.get("site"), row.get("kind")
+        codes = (row.get("lhs_code"), row.get("rhs_code"))
+        lhs, rhs = node.args
+        values = (lhs.meta.get("val"), rhs.meta.get("val"), node.meta.get("val"))
+        if (not isinstance(site, str) or not site or kind not in {"qk", "pv"}
+                or any(type(code) is not int or not 95 <= code <= 159 for code in codes)
+                or any(not isinstance(value, torch.Tensor) or value.dtype != torch.float32
+                       for value in values)
+                or [list(value.shape) for value in values] != [
+                    row.get("lhs_shape"), row.get("rhs_shape"), row.get("output_shape")]
+                or values[0].ndim < 3 or values[0].shape[-1] != values[1].shape[-2]
+                or values[0].shape[:-2] != values[1].shape[:-2]
+                or values[2].shape != (*values[0].shape[:-1], values[1].shape[-1])):
+            raise ValueError(f"attention source shape, role, or scale differs: {node.name}")
+        roles.setdefault(site, []).append(kind)
+        with graph.inserting_before(node):
+            rhs_t = graph.call_function(torch.ops.aten.transpose.int, (rhs, -1, -2))
+            rhs_t.meta = {"val": values[1].transpose(-1, -2),
+                          "nn_module_stack": node.meta.get("nn_module_stack", {})}
+
+            def quantize(source, code, role):
+                quant = graph.call_function(torch.ops.atlas.quantize_act.default,
+                    (source, "static", "tensor", "ref", code - 127,
+                     "uint8", f"{site}:{role}", 1))
+                quant.meta = {"val": (torch.empty_like(source.meta["val"], dtype=torch.uint8),
+                                      torch.empty((), dtype=torch.int32, device=source.meta["val"].device)),
+                              "nn_module_stack": node.meta.get("nn_module_stack", {})}
+                parts = []
+                for index in (0, 1):
+                    part = graph.call_function(operator.getitem, (quant, index))
+                    part.meta = {"val": quant.meta["val"][index],
+                                 "nn_module_stack": node.meta.get("nn_module_stack", {})}
+                    parts.append(part)
+                return parts
+
+            lhs_codes, lhs_exp = quantize(lhs, codes[0], "q" if kind == "qk" else "p")
+            rhs_codes, rhs_exp = quantize(rhs_t, codes[1], "k" if kind == "qk" else "v")
+            target = torch.ops.atlas.qk_matmul.default if kind == "qk" else torch.ops.atlas.pv_matmul.default
+            args = (lhs_codes, lhs_exp, rhs_codes, rhs_exp)
+            output = graph.call_function(target, args if kind == "qk" else (*args, 0))
+            output.meta = {"val": values[2],
+                           "nn_module_stack": node.meta.get("nn_module_stack", {})}
+        node.replace_all_uses_with(output)
+        graph.erase_node(node)
+        output.name = node.name  # Keep ExportedProgram output signature targets stable.
+    if any(kinds != ["qk", "pv"] for kinds in roles.values()):
+        raise ValueError("attention source policy must contain one ordered QK/PV pair per site")
+    graph.lint()
+    program.graph_module.recompile()
+    # This is a new authored target graph. The old source identities are bound
+    # by the selected policy; retaining them in mutable FX metadata would make
+    # unrelated new values appear to share one prepared-graph lineage.
+    for node in graph.nodes:
+        meta = dict(node.meta)
+        meta.pop("_m2m_node_id", None)
+        meta.pop("_m2m_origin_ids", None)
+        custom = dict(meta.get("custom") or {})
+        custom.pop("m2m_node_id", None)
+        custom.pop("m2m_lineage", None)
+        if custom:
+            meta["custom"] = custom
+        else:
+            meta.pop("custom", None)
+        node.meta = meta
+    return {"source_export_sha256": source_export_sha256,
+            "target_export_sha256": snapshot_exported_program(program, stage="original")["sha256"],
+            "sites": {site: kinds for site, kinds in roles.items()}, "matmul_count": len(nodes)}
