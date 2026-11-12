@@ -1,5 +1,129 @@
 # smolVLA (lerobot)
 
+## Pretrained Atlas shape evidence
+
+`probe_geometry.py` executes one prefix and one flow step from the pinned
+pretrained `lerobot/smolvla_base` checkpoint with seed 0. It records each
+Linear/Conv2d geometry, module boundary, input hash, and observed attention
+call. `make_first_cases.py` combines that receipt with a three-stage
+model2MLIR session bundle to select the small committed
+[`first_cases.json`](first_cases.json) inventory. The inventory includes
+the patch convolution, expert projection, QK/PV attention, and vision layer 0.
+It records graph operators from the unquantized capture and does not claim
+Atlas quantization, compilation, or board execution.
+
+Use a task-local `HF_HOME` and pass the geometry and session paths explicitly.
+The checkpoint revision and both model-file hashes are recorded in the
+manifest. Regenerate the manifest when source code, checkpoint, inputs, or
+capture changes; the generator checks that its selected shapes are present.
+
+`export_atlas_gate_panel.py` uses the Atlas TorchAO `AtlasE8M0Linear` transform
+on the captured expert layer-0 gate projection. It emits a committed 32×32×32
+[`panel.npz`](fixtures/gate32/panel.npz) and
+[`receipt.json`](fixtures/gate32/receipt.json). The FP8 operand codes match an
+independent `ml_dtypes` implementation exactly at E8M0 codes 121/115. The
+included ordered BF16 result is a candidate arithmetic reference: the exact
+MXU scale placement and output must be checked against the pinned Atlas model
+before this fixture may run on the board. The full projection and layer remain
+unqualified in `first_cases.json`.
+
+The initial 121/115 codes produce FP8 bytes outside MXU0's capped input set
+over the complete source operands. They remain a separate MXU1 candidate.
+`export_atlas_gate_panel.py --target mxu0_capped` selects the first larger
+E8M0 codes whose complete activation and weight tensors contain only MXU0
+admitted bytes (`0`, `8..119`, `136..247`). The resulting
+[`gate32_mxu0_domain`](fixtures/gate32_mxu0_domain/receipt.json) candidate
+uses codes 122/116 and passes an independent byte comparison. Its target
+arithmetic and board result are still unqualified.
+
+For a connected layer, pack immutable pretrained weights once with Atlas
+TorchAO and retain their FP8 bytes and E8M0 scales as device parameters.
+Perform activation packing at the device contraction boundary, retain
+intermediate attention/MLP tensors on device, and keep VPU epilogues attached
+to their producers. Only RoPE preparation may use host numerical arithmetic;
+every host transfer is an explicit measured boundary. Neither panel recipe
+licenses host FP8 repacking or host arithmetic between device operations.
+
+## Pinned full-session Atlas TorchAO capture
+
+`plan_atlas_quantization.py` calibrates every Linear reached by one pinned
+pretrained prefix and ten recurrent flow steps. It chooses the smallest legal
+E8M0 scale code from observed activation and weight maxima, records the exact
+per-module choices, and runs the `atlas_e8m0_fp8_linear` TorchAO transform.
+The language-model output head is the one uncalled Linear in this action
+session; its FQN is explicitly left unquantized and must stay uncalled.
+The policy is scoped to `nn.Linear`: the source model also has one Conv2d,
+25 LayerNorm, and two Embedding modules. Their compiler placement and
+numerical behavior require separate qualification; the policy receipt does
+not classify them as Atlas executable or host fallback.
+
+From this repository root, with the pinned checkpoint already cached and the
+SmolVLA environment installed:
+
+```bash
+export M2M_SMOLVLA_PRETRAINED=1 M2M_SMOLVLA_SESSION=e2e
+export HF_HOME=/path/to/pinned/huggingface-cache
+PYTHONDONTWRITEBYTECODE=1 python workloads/smolvla/plan_atlas_quantization.py \
+  --out "$TMPDIR/smolvla-atlas-quantized" --seed 0 --threads 8 --capture
+```
+
+The output includes `plan.json`, three stage bundles, a bundle-integrity
+receipt, and `quantization_quality.json` comparing the full ten-step quantized
+eager trajectory against the source trajectory. The synthetic seed-0 capture
+selected 302 Linear modules (186 prefix, 116 flow), with zero opaque operations
+in model2MLIR. It yielded 2.32% trajectory RMS error and 4.08% last-step RMS
+error, both relative to the source RMS. These are source-quantization and
+capture results. They do not establish Atlas compilation, numerical equality
+on the target, or physical execution.
+
+Small committed evidence for that run is in
+[`fixtures/full_session_seed0`](fixtures/full_session_seed0): exact per-site
+scale choices and input hashes, source session contract, numerical quality,
+and a file index for the generated bundle. The bundle's large model and
+weight files remain task-local. `capture_bundle_index.json` is an evidence
+index, not a standalone bundle.
+
+`export_full_session_gate.py --plan fixtures/full_session_seed0/plan.json
+--out "$TMPDIR/gate-full-session-n128" --n 128` records the first flow step's
+pretrained M50×N128×K720 gate activation and TorchAO-packed weights. The
+committed [`gate_n128.npz`](fixtures/full_session_seed0/gate_n128.npz) and
+[`gate_n128_receipt.json`](fixtures/full_session_seed0/gate_n128_receipt.json)
+are bound to the full-session scale pair 121/115, with independent FP8 byte
+checks. This is a **single-site source-input** fixture: it takes the gate
+activation from the FP32 source flow and applies TorchAO at that gate only.
+It does not claim that preceding quantized layers produce the same input.
+
+`export_quantized_chain_gate.py` instead applies the complete 302-Linear
+TorchAO policy, runs the quantized prefix and first flow step, and hooks the
+same gate. Its committed
+[`gate_n128_quantized_chain.npz`](fixtures/full_session_seed0/gate_n128_quantized_chain.npz)
+and [receipt](fixtures/full_session_seed0/gate_n128_quantized_chain_receipt.json)
+bind the gate activation to the quantized prefix cache in the exported flow
+stage bundle. The packed weights are identical, but 15,720 of 36,000 gate
+activation FP8 bytes differ from the source-input fixture. This is the input
+to use for a chained quantized gate compiler test. Both fixtures are for
+compiler-generated kernels; the existing
+MXU0-domain 122/116 gate panel and any ablations based on it are separate
+quantizations.
+
+With the same pinned environment as above, regenerate the chained fixture:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python workloads/smolvla/export_quantized_chain_gate.py \
+  --plan workloads/smolvla/fixtures/full_session_seed0/plan.json \
+  --source-fixture workloads/smolvla/fixtures/full_session_seed0/gate_n128.npz \
+  --captured-session "$TMPDIR/smolvla-atlas-quantized/session" \
+  --out "$TMPDIR/gate-n128-quantized-chain"
+```
+
+The two neural stage bundles each carry about 705 MiB of packed weights.
+Their prefix KV cache alone is 4,628,480 bytes in source FP32, exceeding the
+bringup chip's 1 MiB VMEM even if reduced to one byte per element. A physical
+no-DRAM run therefore needs compiler-generated streamed phases with explicit
+state and transfer receipts; it cannot treat either stage bundle as a resident
+board program. VPU activation packing remains in the captured graph, while
+immutable packed weights are produced once by TorchAO.
+
 smolVLA `VLAFlowMatching`: SmolVLM2-500M backbone + action expert (~0.45B params).
 Capture unit: one flow-matching `denoise_step` (prefix pass + one expert pass), with one camera.
 

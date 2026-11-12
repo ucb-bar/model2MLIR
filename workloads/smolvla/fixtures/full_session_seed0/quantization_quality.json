@@ -1,0 +1,16 @@
+{
+  "scope": "source_vs_torchao_quantized_eager_trajectory_not_atlas_execution",
+  "shape": [
+    10,
+    1,
+    50,
+    32
+  ],
+  "rmse": 0.014978120068478769,
+  "relative_rms_error": 0.023224344410089613,
+  "max_absolute_error": 0.26418207213282585,
+  "last_step_rmse": 0.02415878567680815,
+  "last_step_relative_rms_error": 0.04081930920587402,
+  "source_sha256": "a62d6b38eda265b3f02ad395f5d87d54ba63ec0a7a148ca20b33f97574e2887b",
+  "quantized_sha256": "e6bb17c807941821a051c9efd5211903a20944c7c9c6c63ce6ad6df52573fbf8"
+}

@@ -236,9 +236,7 @@ def convert(
         except Exception:  # noqa: BLE001
             pass
 
-    # Record the quantization scheme on the module so the (fp8/int8) quantization
-    # is captured in the IR even when fp8 element types render as f32 (xDSL has no
-    # builtin Float8). Downstream targets read prov.quantization to recover the scheme.
+    # Record the selected quantization scheme and its input contract in the IR.
     if quantization is not None and result.module is not None:
         try:
             from xdsl.dialects.builtin import StringAttr
@@ -250,6 +248,17 @@ def convert(
                 # serialize the mixed-precision map as "pattern=scheme;pattern=scheme"
                 mixed = ";".join(f"{k}={v}" for k, v in per_module.items())
                 result.module.attributes["prov.quantization_mixed"] = StringAttr(mixed)
+            if scheme == "atlas_e8m0_fp8_linear":
+                import hashlib
+                import json
+
+                selected = quantization.extra_args["scale_codes_by_module"]
+                payload = json.dumps(selected, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False)
+                result.module.attributes["prov.atlas_e8m0_scale_codes_by_module"] = StringAttr(payload)
+                result.module.attributes["prov.atlas_e8m0_selection_sha256"] = StringAttr(
+                    hashlib.sha256(payload.encode()).hexdigest()
+                )
         except Exception:  # noqa: BLE001
             pass
 
