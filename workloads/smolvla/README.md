@@ -89,9 +89,32 @@ pretrained M50×N128×K720 gate activation and TorchAO-packed weights. The
 committed [`gate_n128.npz`](fixtures/full_session_seed0/gate_n128.npz) and
 [`gate_n128_receipt.json`](fixtures/full_session_seed0/gate_n128_receipt.json)
 are bound to the full-session scale pair 121/115, with independent FP8 byte
-checks. This is a source fixture for compiler-generated kernels; the existing
+checks. This is a **single-site source-input** fixture: it takes the gate
+activation from the FP32 source flow and applies TorchAO at that gate only.
+It does not claim that preceding quantized layers produce the same input.
+
+`export_quantized_chain_gate.py` instead applies the complete 302-Linear
+TorchAO policy, runs the quantized prefix and first flow step, and hooks the
+same gate. Its committed
+[`gate_n128_quantized_chain.npz`](fixtures/full_session_seed0/gate_n128_quantized_chain.npz)
+and [receipt](fixtures/full_session_seed0/gate_n128_quantized_chain_receipt.json)
+bind the gate activation to the quantized prefix cache in the exported flow
+stage bundle. The packed weights are identical, but 15,720 of 36,000 gate
+activation FP8 bytes differ from the source-input fixture. This is the input
+to use for a chained quantized gate compiler test. Both fixtures are for
+compiler-generated kernels; the existing
 MXU0-domain 122/116 gate panel and any ablations based on it are separate
 quantizations.
+
+With the same pinned environment as above, regenerate the chained fixture:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python workloads/smolvla/export_quantized_chain_gate.py \
+  --plan workloads/smolvla/fixtures/full_session_seed0/plan.json \
+  --source-fixture workloads/smolvla/fixtures/full_session_seed0/gate_n128.npz \
+  --captured-session "$TMPDIR/smolvla-atlas-quantized/session" \
+  --out "$TMPDIR/gate-n128-quantized-chain"
+```
 
 The two neural stage bundles each carry about 705 MiB of packed weights.
 Their prefix KV cache alone is 4,628,480 bytes in source FP32, exceeding the

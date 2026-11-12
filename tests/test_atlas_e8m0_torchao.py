@@ -120,3 +120,23 @@ def test_pretrained_full_session_gate_fixture_binds_scale_plan_and_array_hashes(
             value = arrays[name]
             assert list(value.shape) == meta["shape"]
             assert hashlib.sha256(value.tobytes()).hexdigest() == meta["sha256"]
+
+
+def test_quantized_chain_gate_is_bound_to_exported_prefix_cache():
+    root = Path(__file__).resolve().parents[1] / "workloads/smolvla/fixtures/full_session_seed0"
+    chain = json.loads((root / "gate_n128_quantized_chain_receipt.json").read_text())
+    site = json.loads((root / "gate_n128_receipt.json").read_text())
+    bundle_index = json.loads((root / "capture_bundle_index.json").read_text())
+    stage_input = next(row for row in bundle_index["files"]
+                       if row["path"] == "stages/flow_denoise/inputs.npz")
+    assert chain["captured_flow_inputs_sha256"] == stage_input["sha256"]
+    assert chain["matches_exported_quantized_flow_input"] is True
+    assert chain["source_site_fixture_sha256"] == site["fixture_sha256"]
+    assert chain["activation_fp8_byte_mismatches_vs_source_site"] == 15_720
+    fixture = root / "gate_n128_quantized_chain.npz"
+    assert hashlib.sha256(fixture.read_bytes()).hexdigest() == chain["fixture_sha256"]
+    with np.load(fixture) as arrays, np.load(root / "gate_n128.npz") as source:
+        assert np.array_equal(arrays["weight_fp8"], source["weight_fp8"])
+        assert np.count_nonzero(arrays["activation_fp8"] != source["activation_fp8"]) == 15_720
+        for name, meta in chain["arrays"].items():
+            assert hashlib.sha256(arrays[name].tobytes()).hexdigest() == meta["sha256"]
