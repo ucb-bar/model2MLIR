@@ -117,6 +117,113 @@ def first_attention_probe(vlm: nn.Module) -> tuple[object, dict[str, torch.Tenso
     return original_attention, record
 
 
+def capture_all_site_digests(
+    capture, plan: dict, args, prefix: Path, flow: Path, input_hashes: list[str]
+) -> None:
+    """Hash every selected source cutpoint during one prefix and one flow call."""
+    audit_path = args.plan.parent / "quantized_302_source_audit.json"
+    audit = json.loads(audit_path.read_text())
+    selected = plan["selected_scale_codes"]
+    if (audit["quantization_id"] != plan["quantization_id"]
+            or audit["selected_linear_count"] != 302
+            or set(audit["sites"]) != set(selected)):
+        raise ValueError("source audit differs from the selected TorchAO census")
+    modules = dict(capture.model.named_modules())
+    records: dict[str, dict] = {}
+    handles = []
+
+    def before(site: str, module: AtlasE8M0Linear, values: tuple) -> None:
+        if site in records or len(values) != 1 or not isinstance(values[0], torch.Tensor):
+            raise ValueError(f"source Linear call repeated or changed: {site}")
+        source = values[0].detach().cpu().contiguous()
+        source_f32 = source.float().contiguous()
+        if not bool(torch.isfinite(source_f32).all()):
+            raise ValueError(f"nonfinite source activation: {site}")
+        code = selected[site][0]
+        packed = atlas_fp8pack_tensor(source_f32, code).contiguous().view(torch.uint8)
+        independently_packed = independent_pack(source_f32.numpy(), code)
+        if not np.array_equal(packed.numpy(), independently_packed):
+            raise ValueError(f"TorchAO and independent FP8 activation bytes differ: {site}")
+        weight_bytes = tensor_bytes(module.weight_fp8)
+        if sha(weight_bytes) != audit["sites"][site]["weight_fp8_sha256"]:
+            raise ValueError(f"source module and archived FP8 weight bytes differ: {site}")
+        records[site] = {
+            "stage": audit["sites"][site]["stage"],
+            "source_graph": audit["sites"][site]["source_graph"],
+            "source_input_dtype": str(source.dtype).removeprefix("torch."),
+            "source_input_shape": list(source.shape),
+            "source_input_sha256": sha(tensor_bytes(source)),
+            "activation_f32_sha256": sha(tensor_bytes(source_f32)),
+            "activation_bf16_sha256": sha(tensor_bytes(source_f32.to(torch.bfloat16))),
+            "activation_fp8_sha256": sha(tensor_bytes(packed)),
+            "weight_fp8_sha256": sha(weight_bytes),
+            "activation_e8m0_code": code,
+            "weight_e8m0_code": selected[site][1],
+        }
+
+    def after(site: str, _module: AtlasE8M0Linear, _values: tuple, output: torch.Tensor) -> None:
+        if (site not in records or "source_output_sha256" in records[site]
+                or not isinstance(output, torch.Tensor) or output.dtype != torch.float32):
+            raise ValueError(f"source Linear output changed: {site}")
+        if not bool(torch.isfinite(output).all()):
+            raise ValueError(f"nonfinite source Linear output: {site}")
+        records[site]["source_output_shape"] = list(output.shape)
+        records[site]["source_output_sha256"] = sha(tensor_bytes(output))
+
+    for site in sorted(selected):
+        module = modules[site]
+        if not isinstance(module, AtlasE8M0Linear):
+            raise TypeError(f"selected source Linear was not TorchAO transformed: {site}")
+        handles.append(module.register_forward_pre_hook(
+            lambda module, values, site=site: before(site, module, values)
+        ))
+        handles.append(module.register_forward_hook(
+            lambda module, values, output, site=site: after(site, module, values, output)
+        ))
+    try:
+        with torch.inference_mode():
+            runtime = capture.external_runtime_session()
+            expected_prefix = {site for site, row in audit["sites"].items()
+                               if row["stage"] == "prefix_encode"}
+            if set(records) != expected_prefix:
+                raise ValueError("prefix runtime source cutpoints omit or duplicate selected sites")
+            flow_program = runtime.programs[1]
+            with np.load(flow / "inputs.npz") as saved_flow:
+                for index, value in enumerate(flow_program.inputs):
+                    if not np.array_equal(value.numpy(), saved_flow[f"in{index}"]):
+                        raise ValueError(f"flow input {index} differs from pinned session")
+            first_flow = flow_program.module(*flow_program.inputs)[0]
+            with np.load(flow / "session_goldens.npz") as source:
+                if not np.array_equal(first_flow.numpy(), source["actions"][0]):
+                    raise ValueError("first quantized flow output differs from pinned session")
+    finally:
+        for handle in handles:
+            handle.remove()
+    if set(records) != set(selected) or any(
+        "source_output_sha256" not in record for record in records.values()
+    ):
+        raise ValueError("full first-call source cutpoint census is incomplete")
+    receipt = {
+        "schema": "smolvla.atlas_torchao_302_runtime_cutpoints.v1",
+        "scope": "one_prefix_and_first_flow_source_values_not_normalized_export_or_device_execution",
+        "checkpoint": f"{_MODEL_ID}@{_MODEL_REVISION}",
+        "quantization_id": plan["quantization_id"],
+        "source_audit_sha256": file_sha(audit_path),
+        "source_input_hashes": input_hashes,
+        "captured_prefix_inputs_sha256": file_sha(prefix / "inputs.npz"),
+        "captured_flow_inputs_sha256": file_sha(flow / "inputs.npz"),
+        "source_first_flow_sha256": sha(tensor_bytes(first_flow)),
+        "site_count": len(records),
+        "stage_counts": {stage: sum(record["stage"] == stage for record in records.values())
+                         for stage in ("prefix_encode", "flow_denoise")},
+        "sites": records,
+    }
+    args.out.mkdir(parents=True)
+    path = args.out / "all_site_digests.json"
+    path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    print(path, file_sha(path), plan["quantization_id"])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
@@ -125,7 +232,8 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument(
         "--scope",
-        choices=("vision_layer0", "language_layer0", "expert_q", "expert_qkv_attention"),
+        choices=("vision_layer0", "language_layer0", "expert_q", "expert_qkv_attention",
+                 "all_site_digests"),
         default="vision_layer0",
     )
     args = parser.parse_args()
@@ -176,6 +284,9 @@ def main() -> None:
         },
     )
     capture.model = apply_quantization(capture.model, quant)
+    if args.scope == "all_site_digests":
+        capture_all_site_digests(capture, plan, args, prefix, flow, input_hashes)
+        return
     requested_modules = (
         VISION_MODULES
         if args.scope == "vision_layer0"

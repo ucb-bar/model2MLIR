@@ -44,6 +44,18 @@ Atlas adapter export exists; it checks each site's quantize/qlinear pair,
 scale policy, and original weight-byte binding. It does not establish
 full-graph numerical equivalence or device performance.
 
+`all_site_runtime_digests.json` adds actual first-call source values for
+all 302 selected Linears: input shape and dtype, input FP32/BF16 byte hashes,
+TorchAO FP8 activation-byte hash, archived FP8 weight-byte hash, and FP32
+output hash. The replay checks every FP8 activation against an independent
+packer, every weight against the source archive, all six seeded inputs,
+the complete prefix/flow boundary, and the first flow output. Two replays
+gave identical SHA-256
+`0e5db8c8de351e3cafc37b2b01eacf71c8f2fd282707645358e30a1202078166`.
+Use `--scope all_site_digests` with the same replay entrypoint. These are
+source graph cutpoints for comparing a normalized export's values; they do
+not imply that the export executes correctly on Atlas.
+
 The replay entrypoint is `workloads/smolvla/export_quantized_vision_layer0.py`
 with `--scope expert_qkv_attention`, `--plan` pointing to this directory's
 `plan.json`, and `--captured-session` pointing to the pinned
