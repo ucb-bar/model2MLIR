@@ -72,7 +72,10 @@ def source_audit(plan_path: Path, session: Path) -> dict:
     plan = json.loads(plan_path.read_text())
     selected = plan["selected_scale_codes"]
     if (plan.get("selected_linear_count") != 302 or len(selected) != 302
-            or set(selected) != set(plan["observations"])):
+            or set(selected) != set(plan["observations"])
+            or plan.get("source_module_census", {}).get("Linear") != 303
+            or plan.get("unselected_linear_count") != 1
+            or plan.get("unselected_linear_sites") != ["vlm_with_expert.vlm.lm_head"]):
         raise ValueError("selected TorchAO Linear census differs from pinned 302 sites")
     for site, codes in selected.items():
         observation = plan["observations"][site]
