@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from .atlas_torchao import AtlasE8M0Linear, atlas_fp8pack_tensor
+from .atlas_torchao import AtlasE8M0Linear, atlas_fp8pack_tensor, scale_code
 
 
 @torch.library.custom_op("atlas::quantize_act", mutates_args=())
@@ -166,6 +166,140 @@ def native_view(model: nn.Module, selected: dict[str, tuple[int, int] | list[int
             "weight_signed_exponent": codes[1] - 127,
             "activation_code": codes[0],
             "activation_signed_exponent": codes[0] - 127,
+            "weight_shape": list(replacement.weight_codes.shape),
+            "bias_route": "separate_f32_add" if split_bias and source.bias is not None else
+                          ("native_qlinear_bias" if source.bias is not None else "none"),
+        }
+    return receipts
+
+
+def _patch_geometry(conv: nn.Conv2d) -> tuple[int, int]:
+    """Kernel of a non-overlapping, unpadded, dense patch convolution, or refuse."""
+    if not isinstance(conv, nn.Conv2d) or type(conv) is not nn.Conv2d:
+        raise ValueError("Atlas patch view requires an exact nn.Conv2d")
+    kernel, stride = tuple(conv.kernel_size), tuple(conv.stride)
+    padding = conv.padding if isinstance(conv.padding, str) else tuple(conv.padding)
+    if (kernel != stride or padding not in ("valid", (0, 0)) or tuple(conv.dilation) != (1, 1)
+            or conv.groups != 1 or conv.padding_mode != "zeros"
+            or conv.weight.shape != (conv.out_channels, conv.in_channels, *kernel)
+            or not torch.isfinite(conv.weight).all()):
+        raise ValueError("Atlas patch view admits only stride=kernel, unpadded, undilated, ungrouped Conv2d")
+    return kernel
+
+
+def patchify(source: torch.Tensor, kernel: tuple[int, int]) -> torch.Tensor:
+    """[N,C,H,W] -> [N,(H/kh)(W/kw),C*kh*kw]; the exact Conv2d receptive fields.
+
+    Feature order is (C, kh, kw), the row-major flattening of a Conv2d weight
+    [O,C,kh,kw], so the patch Linear keeps the source weight element order.
+    """
+    n, c, h, w = source.shape
+    kh, kw = kernel
+    if h % kh or w % kw:
+        raise ValueError("Atlas patch view requires spatial extents divisible by the kernel")
+    patches = source.reshape(n, c, h // kh, kh, w // kw, kw).permute(0, 2, 4, 1, 3, 5)
+    return patches.reshape(n, (h // kh) * (w // kw), c * kh * kw)
+
+
+def patch_scale_codes(conv: nn.Conv2d, activation: torch.Tensor) -> tuple[int, int]:
+    """Static (activation, weight) E8M0 codes for one patch view.
+
+    Uses the selected Linear plan rule ``ceil(127 + log2(max_abs / 448))``
+    over the BF16 operands the quantizers actually pack: the calibration
+    activation and the source weight. A nonfinite or uncoverable maximum fails.
+    """
+    _patch_geometry(conv)
+    values = (activation.detach().to(torch.bfloat16).float(), conv.weight.detach().to(torch.bfloat16).float())
+    if any(not torch.isfinite(value).all() for value in values):
+        raise ValueError("Atlas patch calibration contains nonfinite values")
+    return tuple(scale_code(float(value.abs().max())) for value in values)
+
+
+class AtlasNativeE8M0PatchConv(nn.Module):
+    """Patch Conv2d as an exact receptive-field view plus one Atlas qlinear.
+
+    The receptive fields and weight are reordered losslessly; FP8 packing of
+    both operands is a new, separately identified quantization decision that
+    is outside the TorchAO Linear plan. The source F32 convolution stays the
+    numerical reference and this view's eager result is a quality diagnostic.
+    """
+
+    def __init__(self, source: nn.Conv2d, *, site: str, codes: tuple[int, int],
+                 split_bias: bool = False):
+        super().__init__()
+        self.kernel = _patch_geometry(source)
+        if (not isinstance(codes, (tuple, list)) or len(codes) != 2
+                or any(type(code) is not int or not 95 <= code <= 159 for code in codes)):
+            raise ValueError(f"Atlas patch view has invalid scale pair: {site}")
+        self.site = site
+        self.activation_code, self.weight_code = codes
+        self.out_channels = source.out_channels
+        self.source_weight_dtype = source.weight.dtype
+        self.split_bias = split_bias
+        weight = source.weight.detach().float().reshape(source.out_channels, -1)
+        if weight.to(torch.bfloat16).float().abs().max() * (2.0 ** (127 - self.weight_code)) > 448.0:
+            raise ValueError(f"Atlas patch weight code cannot cover source weight: {site}")
+        with torch.no_grad():
+            raw = atlas_fp8pack_tensor(weight, self.weight_code).contiguous().view(torch.uint8)
+        self.register_buffer("weight_codes", raw.clone())
+        self.register_buffer("weight_scale_exp", torch.tensor(self.weight_code - 127, dtype=torch.int32))
+        if source.bias is None:
+            self.bias = None
+        else:
+            self.register_buffer("bias", source.bias.detach().clone())
+        self.weight_bytes_sha256 = hashlib.sha256(raw.numpy().tobytes()).hexdigest()
+        self.source_weight_sha256 = hashlib.sha256(
+            source.weight.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
+
+    @property
+    def weight(self) -> _WeightDtypeOnly:
+        return _WeightDtypeOnly(self.source_weight_dtype)
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        n, _, h, w = source.shape
+        patches = patchify(source, self.kernel)
+        codes, exponent = torch.ops.atlas.quantize_act(
+            patches.to(torch.bfloat16), "static", "tensor", "ref", self.activation_code - 127,
+            "uint8", "", 1,
+        )
+        product = torch.ops.atlas.qlinear(
+            codes, exponent, self.weight_codes, self.weight_scale_exp,
+            None if self.split_bias else self.bias, "float32", "atlas_e4m3",
+        )
+        if self.split_bias and self.bias is not None:
+            product = product + self.bias
+        kh, kw = self.kernel
+        return product.reshape(n, h // kh, w // kw, self.out_channels).permute(0, 3, 1, 2)
+
+
+def native_patch_conv_view(model: nn.Module, selected: dict[str, tuple[int, int] | list[int]],
+                           *, split_bias: bool = False) -> dict[str, dict]:
+    """Replace exactly the named patch Conv2d sites, returning byte receipts.
+
+    Every listed site must be an admitted patch convolution; other Conv2d
+    modules are left untouched and must be lowered or refused separately.
+    """
+    if not selected:
+        raise ValueError("Atlas patch view requires at least one selected site")
+    receipts = {}
+    for name, codes in selected.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("root Conv2d replacement needs an explicit caller-owned module")
+        source = model.get_submodule(name)
+        replacement = AtlasNativeE8M0PatchConv(source, site=name, codes=tuple(codes),
+                                               split_bias=split_bias)
+        parent_name, _, child_name = name.rpartition(".")
+        parent = model.get_submodule(parent_name) if parent_name else model
+        setattr(parent, child_name, replacement)
+        receipts[name] = {
+            "kind": "patch_conv2d_as_linear",
+            "kernel": list(replacement.kernel),
+            "weight_fp8_sha256": replacement.weight_bytes_sha256,
+            "source_weight_sha256": replacement.source_weight_sha256,
+            "weight_code": replacement.weight_code,
+            "weight_signed_exponent": replacement.weight_code - 127,
+            "activation_code": replacement.activation_code,
+            "activation_signed_exponent": replacement.activation_code - 127,
             "weight_shape": list(replacement.weight_codes.shape),
             "bias_route": "separate_f32_add" if split_bias and source.bias is not None else
                           ("native_qlinear_bias" if source.bias is not None else "none"),
