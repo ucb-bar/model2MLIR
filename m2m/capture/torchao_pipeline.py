@@ -336,7 +336,11 @@ def apply_quantization(
 
         if config.per_module is not None:
             raise ValueError("Atlas E8M0 uses exact FQN scale_codes_by_module, not per_module regexes")
-        return apply_atlas_e8m0_linear(model, config.extra_args.get("scale_codes_by_module"))
+        return apply_atlas_e8m0_linear(
+            model,
+            config.extra_args.get("scale_codes_by_module"),
+            unselected=config.extra_args.get("unselected_modules", ()),
+        )
     if config.scheme == "int8_static_act_int8_weight" and not config.per_module:
         return _apply_pt2e_static_w8a8(
             model,

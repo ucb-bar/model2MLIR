@@ -7,7 +7,7 @@ from torch import nn
 pytest.importorskip("torchao")
 
 from m2m.api import convert
-from m2m.capture.atlas_torchao import AtlasE8M0Linear, atlas_fp8pack_tensor
+from m2m.capture.atlas_torchao import AtlasE8M0Linear, atlas_fp8pack_tensor, scale_code
 from m2m.capture.torchao_pipeline import QuantizationConfig, apply_quantization
 
 
@@ -18,6 +18,17 @@ def test_pack_matches_pinned_rtl_bytes():
     )
     expected = [0, 0, 24, 152, 50, 178, 58, 186, 77, 205, 104, 232]
     assert atlas_fp8pack_tensor(values, 121).view(torch.uint8).tolist() == expected
+
+
+def test_scale_code_covers_tensor_without_silent_clipping():
+    assert scale_code(0.0) == 127
+    assert scale_code(448.0) == 127
+    assert scale_code(896.0) == 128
+    assert scale_code(0.875) == 118
+    with pytest.raises(ValueError, match="nonfinite"):
+        scale_code(float("nan"))
+    with pytest.raises(ValueError, match="cannot cover"):
+        scale_code(2.0**50)
 
 
 def test_selected_linear_quantizes_weights_and_exports_without_opaque_ops():
@@ -41,6 +52,9 @@ def test_selected_linear_quantizes_weights_and_exports_without_opaque_ops():
     assert isinstance(model[0], AtlasE8M0Linear)
     assert isinstance(model[1], AtlasE8M0Linear)
     assert model[0].weight_fp8.dtype == torch.float8_e4m3fn
+    assert model[0].weight.dtype == torch.float32
+    with pytest.raises(TypeError):
+        torch.matmul(torch.ones(3), model[0].weight)
     assert torch.isfinite(model(torch.randn(2, 4))).all()
 
 
@@ -57,3 +71,21 @@ def test_scale_selection_requires_exact_linear_census_and_valid_codes():
         apply_quantization(nn.Sequential(nn.Linear(4, 3)), config({"0": [121, 200]}))
     assert isinstance(apply_quantization(nn.Linear(4, 3), config({"": [121, 117]})),
                       AtlasE8M0Linear)
+
+
+def test_explicit_unselected_linear_remains_float_and_census_is_complete():
+    model = nn.Sequential(nn.Linear(4, 3), nn.Linear(3, 2)).eval()
+    config = QuantizationConfig(
+        scheme="atlas_e8m0_fp8_linear",
+        extra_args={"scale_codes_by_module": {"0": [121, 117]},
+                    "unselected_modules": ["1"]},
+    )
+    apply_quantization(model, config)
+    assert isinstance(model[0], AtlasE8M0Linear)
+    assert isinstance(model[1], nn.Linear)
+    with pytest.raises(ValueError, match="overlap"):
+        apply_quantization(nn.Sequential(nn.Linear(4, 3)), QuantizationConfig(
+            scheme="atlas_e8m0_fp8_linear",
+            extra_args={"scale_codes_by_module": {"0": [121, 117]},
+                        "unselected_modules": ["0"]},
+        ))
