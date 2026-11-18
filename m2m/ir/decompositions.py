@@ -3784,6 +3784,10 @@ def decompose_batch_norm_inference(operands, meta, node_name):
     if chan_map is None or ident is None:
         return _opaque_decomp("aten__native_batch_norm_legit_no_training", operands[:1], meta,
                               "normalization", pattern_hint="batch_norm")
+    from xdsl.dialects.builtin import BFloat16Type
+
+    if isinstance(elem, BFloat16Type):
+        return _bf16_batch_norm_inference(x, rt, weight, bias, mean, var, eps, ident, chan_map)
     ops: list[Operation] = []
 
     def _bin(a, b, build, maps):
@@ -3828,6 +3832,61 @@ def decompose_batch_norm_inference(operands, meta, node_name):
         _attach_region_id(op, rid)
         op.attributes["prov.family"] = StringAttr("normalization")
     return DecompResult(ops=ops, result=cur, region_ids=[rid], pattern_hint="batch_norm")
+
+
+def _bf16_batch_norm_inference(x, rt, weight, bias, mean, var, eps, ident, chan_map):
+    """PyTorch's CPU BF16 inference kernel as one declared scalar body.
+
+    Per channel, in binary32: alpha = (1 / sqrt(var + eps)) * weight and
+    beta = fma(-mean, alpha, bias); per element, y = bf16(fma(float(x), alpha, beta)).
+    Every step rounds once to nearest even, matching the eager kernel bit for bit
+    (validated exhaustively over BF16 inputs at torch 2.11.0+cpu). The per-element
+    decomposition ``(x - mean) * rsqrt(var + eps) * weight + bias`` in BF16 does not.
+    """
+    from xdsl.dialects.arith import AddfOp, ConstantOp, DivfOp, ExtFOp, MulfOp, NegfOp, TruncFOp
+    from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, StringAttr, f32
+    from xdsl.dialects.linalg import GenericOp, IteratorType, IteratorTypeAttr, YieldOp
+    from xdsl.dialects.math import FmaOp, SqrtOp
+    from xdsl.ir import Block, Region
+
+    channel = [value for value in (weight, bias, mean, var) if value is not None]
+    elem = rt.element_type
+    block = Block(arg_types=[elem] * (2 + len(channel)))
+    args = dict(zip(("x", *(name for name, value in zip(("weight", "bias", "mean", "var"), (weight, bias, mean, var))
+                             if value is not None)), block.args))
+    body: list[Operation] = []
+
+    def emit(op):
+        body.append(op)
+        return op.results[0]
+
+    def wide(name):
+        return emit(ExtFOp(args[name], f32))
+
+    total = emit(AddfOp(wide("var"), emit(ConstantOp(FloatAttr(eps, f32), f32))))
+    inverse = emit(DivfOp(emit(ConstantOp(FloatAttr(1.0, f32), f32)), emit(SqrtOp(total))))
+    alpha = emit(MulfOp(inverse, wide("weight"))) if weight is not None else inverse
+    shift = wide("bias") if bias is not None else emit(ConstantOp(FloatAttr(0.0, f32), f32))
+    beta = emit(FmaOp(emit(NegfOp(wide("mean"))), alpha, shift))
+    result = emit(TruncFOp(emit(FmaOp(wide("x"), alpha, beta)), elem))
+    for op in body:
+        block.add_op(op)
+    block.add_op(YieldOp(result))
+    empty = _make_empty(rt)
+    generic = GenericOp(
+        inputs=[x, *channel], outputs=[empty.results[0]], body=Region(block),
+        indexing_maps=[AffineMapAttr(ident), *(AffineMapAttr(chan_map) for _ in channel), AffineMapAttr(ident)],
+        iterator_types=[IteratorTypeAttr(IteratorType.PARALLEL)] * len(rt.get_shape()),
+        result_types=[rt],
+    )
+    generic.attributes["merlin.numeric_semantics"] = StringAttr("torch-cpu-bf16-batch-norm-inference-v1")
+    generic.attributes["merlin.input_domain"] = StringAttr("finite-bf16")
+    ops = [empty, generic]
+    rid = _next_region_id("batch_norm")
+    for op in ops:
+        _attach_region_id(op, rid)
+        op.attributes["prov.family"] = StringAttr("normalization")
+    return DecompResult(ops=ops, result=generic.results[0], region_ids=[rid], pattern_hint="batch_norm")
 
 
 def _pair_arg(value, default):
