@@ -3839,9 +3839,11 @@ def _bf16_batch_norm_inference(x, rt, weight, bias, mean, var, eps, ident, chan_
 
     Per channel, in binary32: alpha = (1 / sqrt(var + eps)) * weight and
     beta = fma(-mean, alpha, bias); per element, y = bf16(fma(float(x), alpha, beta)).
-    Every step rounds once to nearest even, matching the eager kernel bit for bit
-    (validated exhaustively over BF16 inputs at torch 2.11.0+cpu). The per-element
-    decomposition ``(x - mean) * rsqrt(var + eps) * weight + bias`` in BF16 does not.
+    Every step rounds once to nearest even. At torch 2.11.0+cpu this formula matched the eager
+    kernel bit for bit over every finite BF16 input for six random 48-channel statistics
+    sets (BF16 and F32, affine, eps 1e-5); other statistics, epsilons, and affine=False
+    were not checked exhaustively. The per-element BF16 decomposition
+    ``(x - mean) * rsqrt(var + eps) * weight + bias`` does not match the kernel.
     """
     from xdsl.dialects.arith import AddfOp, ConstantOp, DivfOp, ExtFOp, MulfOp, NegfOp, TruncFOp
     from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, StringAttr, f32
