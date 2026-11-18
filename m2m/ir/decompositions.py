@@ -4298,8 +4298,34 @@ def _silu_build(args, out_elem):
     return [one, neg, ex, den, result], result.result
 
 
+def _bf16_sigmoid_build(args, out_elem):
+    """Widen, compute 1/(1+exp(-x)) in binary32, then round once to the BF16 result."""
+    from xdsl.dialects.arith import ExtFOp, TruncFOp
+    from xdsl.dialects.builtin import f32
+
+    wide = ExtFOp(args[0], f32)
+    ops, value = _sigmoid_build([wide.result], f32)
+    narrow = TruncFOp(value, out_elem)
+    return [wide, *ops, narrow], narrow.result
+
+
 def decompose_sigmoid(operands, meta, node_name):
-    """aten.sigmoid.default(input) -> 1/(1+exp(-x)) via linalg.generic."""
+    """aten.sigmoid.default(input) -> 1/(1+exp(-x)) via linalg.generic.
+
+    BF16 follows PyTorch's CPU kernel as one declared binary32 body. Per-op BF16
+    arithmetic would round every step, which the framework does not do.
+    """
+    from xdsl.dialects.builtin import BFloat16Type, StringAttr
+
+    if operands and isinstance(_t_elem(operands[0]), BFloat16Type):
+        real = _unary_elementwise(operands, meta, "sigmoid", _bf16_sigmoid_build)
+        if real is None:
+            return _opaque_decomp("aten_sigmoid", operands, meta, "elementwise", pattern_hint="sigmoid")
+        for op in real.ops:
+            if op.name == "linalg.generic":
+                op.attributes["merlin.numeric_semantics"] = StringAttr("torch-cpu-bf16-sigmoid-v1")
+                op.attributes["merlin.input_domain"] = StringAttr("non-nan-bf16")
+        return real
     real = _unary_elementwise(operands, meta, "sigmoid", _sigmoid_build)
     if real is not None:
         return real
