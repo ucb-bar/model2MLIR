@@ -390,11 +390,20 @@ def _splat_scalar(scalar: Any, result_type: TensorType):
     return [*ops, splat], splat.results[0]
 
 
-def _cast_scalar_build(target_elem):
+def _cast_scalar_build(target_elem, *, unsigned=False):
     """scalar_build for a dtype cast: float trunc/ext, int<->float, or int<->int
-    (bool zero-extends), picked by types -- delegates to ``_cast_scalar_arg``."""
+    (bool zero-extends), picked by types -- delegates to ``_cast_scalar_arg``.
+    An unsigned source (FX provenance) zero-extends or converts unsigned."""
 
     def build(args, out_elem):
+        from xdsl.dialects.arith import ExtUIOp
+        from xdsl.dialects.builtin import IntegerType
+
+        if unsigned and isinstance(target_elem, IntegerType) and target_elem.width.data > args[0].type.width.data:
+            op = ExtUIOp(args[0], target_elem)
+            return [op], op.results[0]
+        if unsigned:
+            return _activation_cast(args[0], target_elem, unsigned=True)
         return _cast_scalar_arg(args[0], target_elem)
 
     return build
@@ -4843,8 +4852,16 @@ def decompose_to_copy(operands, meta, node_name):
     target_elem = _element_type_from_meta(meta)
     if operands and isinstance(operands[0].type, TensorType) and operands[0].type.element_type == target_elem:
         return DecompResult(ops=[], result=operands[0], pattern_hint="identity")
+    # Signless iN cannot tell uint8 from int8; FX provenance decides, and an unknown integer source stays opaque.
+    from xdsl.dialects.builtin import IntegerType
+
+    source = operands[0].type.element_type if operands and isinstance(operands[0].type, TensorType) else None
+    integer = isinstance(source, IntegerType) and source.width.data > 1
+    unsigned = _activation_unsigned(operands, meta) if integer else False
+    if unsigned is None:
+        return _opaque_decomp("aten_to_dtype", operands[:1], meta, "cast", pattern_hint="dtype_cast")
     real = _unary_elementwise(
-        operands, meta, "dtype_cast", _cast_scalar_build(target_elem),
+        operands, meta, "dtype_cast", _cast_scalar_build(target_elem, unsigned=unsigned),
         out_elem=target_elem, dynamic_same_shape=True,
     )
     if real is not None:
