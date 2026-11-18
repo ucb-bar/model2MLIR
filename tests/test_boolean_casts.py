@@ -1,11 +1,15 @@
 """Frontend casts must implement PyTorch truth values, not signed i1 or parity."""
 
 import math
+from types import SimpleNamespace
 
 import m2m
 import pytest
 import torch
 from m2m.coverage import opaque_report
+from m2m.ir import decompositions
+from xdsl.dialects.builtin import TensorType, i8, i16
+from xdsl.ir import Block
 
 
 class Cast(torch.nn.Module):
@@ -102,3 +106,23 @@ def test_int8_source_still_sign_extends():
     generic = next(op for op in result.module.walk() if op.name == "linalg.generic")
     assert [evaluate(generic.body.block, element) for element in value.tolist()] == value.to(torch.int64).tolist()
     assert "arith.extsi" in result.mlir_text
+
+
+@pytest.mark.parametrize("element,fx_args", [
+    (i8, None),  # no FX arguments
+    (i8, (SimpleNamespace(meta={}),)),  # FX argument without a value
+    (i16, (SimpleNamespace(meta={"val": torch.empty(4, dtype=torch.uint8)}),)),  # width disagrees
+    (i8, (SimpleNamespace(meta={"val": torch.empty(4, dtype=torch.float32)}),)),  # dtype disagrees
+])
+def test_cast_without_matching_integer_provenance_is_refused(element, fx_args):
+    meta = {"val": torch.empty(4, dtype=torch.int64), "_fx_args": fx_args}
+    with pytest.raises(TypeError, match="signedness"):
+        decompositions.decompose_to_copy(list(Block(arg_types=[TensorType(element, [4])]).args), meta, "to")
+
+
+def test_import_keeps_a_cast_of_unknown_signedness_opaque(monkeypatch):
+    monkeypatch.setattr(decompositions, "_activation_unsigned", lambda operands, meta: None)
+    result = m2m.convert(Cast(torch.int64), (torch.arange(256).to(torch.uint8),), backend="fx_importer")
+    result.module.verify()
+    assert opaque_report(result.mlir_text) == {"aten__to_copy_default": 1}
+    assert "arith.extsi" not in result.mlir_text and "arith.extui" not in result.mlir_text

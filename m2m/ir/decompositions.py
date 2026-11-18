@@ -4852,14 +4852,15 @@ def decompose_to_copy(operands, meta, node_name):
     target_elem = _element_type_from_meta(meta)
     if operands and isinstance(operands[0].type, TensorType) and operands[0].type.element_type == target_elem:
         return DecompResult(ops=[], result=operands[0], pattern_hint="identity")
-    # Signless iN cannot tell uint8 from int8; FX provenance decides, and an unknown integer source stays opaque.
+    # Signless iN cannot tell uint8 from int8; FX provenance decides. Without it the importer's typed opaque
+    # fallback takes the cast (or refuses it when opaque fallback is off).
     from xdsl.dialects.builtin import IntegerType
 
     source = operands[0].type.element_type if operands and isinstance(operands[0].type, TensorType) else None
     integer = isinstance(source, IntegerType) and source.width.data > 1
     unsigned = _activation_unsigned(operands, meta) if integer else False
     if unsigned is None:
-        return _opaque_decomp("aten_to_dtype", operands[:1], meta, "cast", pattern_hint="dtype_cast")
+        raise TypeError(f"{node_name}: FX provenance does not give the signedness of the {source} cast source")
     real = _unary_elementwise(
         operands, meta, "dtype_cast", _cast_scalar_build(target_elem, unsigned=unsigned),
         out_elem=target_elem, dynamic_same_shape=True,
