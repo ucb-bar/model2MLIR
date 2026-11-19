@@ -1894,11 +1894,39 @@ def graph_relation(source: dict[str, Any] | None, dest: dict[str, Any] | None) -
             "unresolved_destination_ids": unknown}
 
 
+def _provenance_owner(op: Any) -> Any:
+    """Move scalar ancestry onto its declared owner before returning it."""
+    parent = op.parent_op()
+    if parent is None or "merlin.numeric_semantics" not in parent.attributes:
+        return op
+    from xdsl.dialects.builtin import ArrayAttr, StringAttr
+    role = op.attributes.get("prov.trace_role")
+    parent_role = parent.attributes.get("prov.trace_role")
+    if role is not None and parent_role is not None and role != parent_role:
+        raise ValueError("incompatible provenance roles on declared owner and scalar child")
+    for key in ("prov.source_node_ids", "prov.origin_node_ids"):
+        incoming = op.attributes.pop(key, None)
+        if isinstance(incoming, ArrayAttr):
+            existing = parent.attributes.get(key)
+            prior = [v.data for v in existing] if isinstance(existing, ArrayAttr) else []
+            parent.attributes[key] = ArrayAttr([StringAttr(v) for v in
+                                               sorted(set([*prior, *(v.data for v in incoming)]))])
+    if role is not None:
+        parent.attributes["prov.trace_role"] = op.attributes.pop("prov.trace_role")
+    return parent
+
+
 def stamp_mlir_sources(op: Any, node_id: str | None, origins: Any = (), *, role: str = "lowering") -> None:
     if not node_id:
         return
     from xdsl.dialects.builtin import ArrayAttr, StringAttr
     for child in op.walk():
+        owner = _provenance_owner(child)
+        if owner is not child or "merlin.numeric_semantics" in owner.attributes:
+            prior_role = owner.attributes.get("prov.trace_role")
+            if prior_role is not None and prior_role != StringAttr(role):
+                raise ValueError("incompatible provenance role on declared owner")
+        child = owner
         existing = child.attributes.get("prov.source_node_ids")
         ids = [v.data for v in existing] if isinstance(existing, ArrayAttr) else []
         child.attributes["prov.source_node_ids"] = ArrayAttr([StringAttr(v) for v in
@@ -1915,6 +1943,7 @@ def copy_mlir_sources(dest: Any, *sources: Any, role: str = "support") -> None:
     from xdsl.dialects.builtin import ArrayAttr
     ids, origins = set(), set()
     for source in sources:
+        source = _provenance_owner(source)
         for key, bucket in (("prov.source_node_ids", ids), ("prov.origin_node_ids", origins)):
             attr = source.attributes.get(key)
             if isinstance(attr, ArrayAttr):
@@ -1947,12 +1976,14 @@ def finalize_trace(graphs: dict[str, Any], mlir_text: str, *, path: str,
     if module is None:
         blockers.append("final MLIR cannot be parsed for exact correspondence")
     else:
-        for ordinal, op in enumerate(module.walk()):
+        # Consolidate before recording any owner, including legacy child tags.
+        owners = [_provenance_owner(op) for op in module.walk()]
+        for ordinal, (op, provenance) in enumerate(zip(module.walk(), owners, strict=True)):
             def ids(key):
-                attr = op.attributes.get(key)
+                attr = provenance.attributes.get(key)
                 return [v.data for v in attr] if isinstance(attr, ArrayAttr) else []
             source_ids, origins = ids("prov.source_node_ids"), ids("prov.origin_node_ids")
-            role = op.attributes.get("prov.trace_role")
+            role = provenance.attributes.get("prov.trace_role")
             role = role.data if isinstance(role, StringAttr) else (
                 "structural" if op.name in {"builtin.module", "func.func", "func.return", "linalg.yield", "scf.yield"}
                 else "unresolved")
