@@ -7220,32 +7220,16 @@ def _activation_clamp_bound(value, bound, out_elem, *, lower, unsigned):
 
 
 def decompose_relu(operands, meta, node_name):
-    """aten.relu.default(x): BF16 Atlas sign clamp, otherwise retain ties."""
-    from xdsl.dialects.arith import ConstantOp, MaximumfOp
-    from xdsl.dialects.builtin import BFloat16Type, FloatAttr
-
-    bf16 = isinstance(_element_type_from_meta(meta), BFloat16Type)
+    """aten.relu.default(x): clamp at zero, retaining ties/unordered input."""
     unsigned = _activation_unsigned(operands, meta)
     if unsigned is None:
         return _opaque_decomp("aten_relu", operands[:1], meta, "elementwise", pattern_hint="relu")
 
     def build(args, oe):
-        if bf16:
-            zero = ConstantOp(FloatAttr(0.0, oe), oe)
-            maximum = MaximumfOp(args[0], zero.result)
-            return [zero, maximum], maximum.result
         return _activation_clamp_bound(args[0], 0, oe, lower=True, unsigned=unsigned)
 
     real = _pointwise(operands[:1], meta, build, family="minmax", promote=True)
     if real is not None:
-        if bf16:
-            # merlin.input_domain is a declared, unchecked premise excluding
-            # subnormals, infinities, and NaN. -0 to +0 follows npu_model b97b2f5
-            # vrelu.bf16 (funct7 0x48), not torch.relu.
-            for op in real.ops:
-                if op.name == "linalg.generic":
-                    op.attributes["merlin.input_domain"] = StringAttr("finite-normal-or-zero-bf16")
-                    op.attributes["merlin.numeric_semantics"] = StringAttr("bf16-sign-clamp-v1")
         return real
     return _opaque_decomp("aten_relu", operands[:1], meta, "elementwise", pattern_hint="relu")
 
