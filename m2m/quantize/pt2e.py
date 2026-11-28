@@ -3,8 +3,10 @@
 PT2E observes tensor edges of an exported graph, folds inference BatchNorm into Conv,
 and freezes weights as int8 tensors. The quantizer below annotates ``aten.conv2d`` and
 ``aten.linear``, whose weight output channels are axis 0, with the recipe's activation
-and weight specs. Every other operation stays in float, and each contraction result
-stays f32: the next contraction quantizes its own input edge.
+and weight specs. With the ``activation_contraction`` family it also spells fused
+attention as matmuls and annotates every matmul between two run-time activations with
+the activation spec on both operands. Every other operation stays in float, and each
+contraction result stays f32: the next contraction quantizes its own input edge.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import Any
 import torch
 
 from m2m.quantize.padding import normalize_conv2d_padding
-from m2m.quantize.recipe import Recipe, RecipeError, bias_onto_accumulator_grid, quantization_spec
+from m2m.quantize.recipe import Recipe, RecipeError, bias_onto_accumulator_grid, quantization_spec, spell_attention
 
 
 def _as_input_tuple(sample: Any) -> tuple[Any, ...]:
@@ -64,6 +66,8 @@ def _quantizer(recipe: Recipe) -> Any:
     activation = quantization_spec(recipe.activation, is_weight=False, eps=recipe.observer_epsilon)
     weight = quantization_spec(recipe.weight, is_weight=True, eps=recipe.observer_epsilon)
     contractions = {torch.ops.aten.conv2d.default, torch.ops.aten.linear.default}
+    products = ({torch.ops.aten.matmul.default, torch.ops.aten.bmm.default}
+                if "activation_contraction" in recipe.families else set())
 
     class RecipeQuantizer(Quantizer):
         def __init__(self) -> None:
@@ -75,15 +79,20 @@ def _quantizer(recipe: Recipe) -> Any:
             for node in graph_module.graph.nodes:
                 if node.op != "call_function" or len(node.args) < 2:
                     continue
-                if node.target not in contractions:
+                if node.target not in contractions | products:
                     continue
                 lhs, rhs = node.args[:2]
+                if node.target in products:
+                    # activation x activation only: a stored operand is a weight contraction
+                    if any(getattr(x, "op", None) == "get_attr" for x in (lhs, rhs)):
+                        continue
                 fqn = _owner_fqn(node)
                 if not recipe.selects(fqn):
                     self.excluded.append(fqn or node.name)
                     continue
                 node.meta["quantization_annotation"] = QuantizationAnnotation(
-                    input_qspec_map={lhs: activation, rhs: weight}, _annotated=True)
+                    input_qspec_map={lhs: activation, rhs: activation if node.target in products else weight},
+                    _annotated=True)
                 kind = str(node.target).split(".")[-2]
                 self.annotated[kind] = self.annotated.get(kind, 0) + 1
             return graph_module
@@ -106,6 +115,7 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
     model.eval()
     exported = torch.export.export(model, tuple(example_inputs)).module()
     padding = normalize_conv2d_padding(exported)
+    attention = spell_attention(exported) if "activation_contraction" in recipe.families else []
     quantizer = _quantizer(recipe)
     prepared = prepare_pt2e(exported, quantizer)
 
@@ -131,6 +141,8 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
         "excluded": sorted(set(quantizer.excluded)),
         "calibration_samples": observed,
         "conv2d_padding_normalizations": len(padding),
+        "attention_spelled": sum(row["status"] == "spelled" for row in attention),
+        "attention_kept_fused": [row for row in attention if row["status"] == "kept"],
         "pruned_state_tensors": pruned,
         "bias_grid": bias,
     }

@@ -5,7 +5,7 @@
 # commit 2451b8134a7995d4e73efa3a465f975a1d532727):
 #   src/merlin/compiler/quantization/torchao/rewrites/_recipe_specs.py  (_spec, _observer_name)
 #   src/merlin/compiler/quantization/torchao/rewrites/_recipe_observers.py  (grouped_channel_observer)
-#   src/merlin/compiler/quantization/torchao/graphs.py  (_bias_onto_accumulator_grid)
+#   src/merlin/compiler/quantization/torchao/graphs.py  (_bias_onto_accumulator_grid, spell_attention)
 #   src/merlin/compiler/quantization/torchao/calibration.py  (calibration_limit)
 # Modified: reduced to static int8 contraction quantization, a native recipe schema and a
 # strict projection of Merlin's quant_recipe_v1.
@@ -45,7 +45,10 @@ DEFAULT_RECIPE: dict[str, Any] = {
 }
 
 _ACTIVATION_OBSERVERS = ("histogram", "minmax")
-_FAMILIES = ("contraction",)
+#: ``contraction``: conv2d/linear against stored weights (required);
+#: ``activation_contraction``: matmuls between two run-time activations (attention scores and
+#: values), each operand with the activation spec.
+_FAMILIES = ("contraction", "activation_contraction")
 _BIASES = ("float", "accumulator_grid")
 
 # Merlin quant_recipe_v1 fields: consumed, recorded as provenance, or refused.
@@ -63,6 +66,7 @@ class RecipeError(ValueError):
 class Recipe:
     activation: Mapping[str, Any]
     weight: Mapping[str, Any]
+    families: tuple[str, ...]
     bias: str
     include: tuple[str, ...]
     exclude: tuple[str, ...]
@@ -77,7 +81,7 @@ class Recipe:
     def as_native(self) -> dict[str, Any]:
         """This recipe in model2MLIR's own schema (what a bundle's recipe.json holds)."""
         return {"schema": SCHEMA, "activation": dict(self.activation), "weight": dict(self.weight),
-                "families": list(_FAMILIES), "bias": self.bias,
+                "families": list(self.families), "bias": self.bias,
                 "select": {"include": list(self.include), "exclude": list(self.exclude)},
                 "calibration": {"samples": self.calibration_samples,
                                 "observer_epsilon": self.observer_epsilon}}
@@ -152,7 +156,7 @@ def _from_merlin(raw: Mapping[str, Any], *, drop_extensions: bool) -> tuple[dict
         "schema": SCHEMA,
         "activation": raw.get("activation"),
         "weight": raw.get("weight"),
-        "families": ["contraction"],
+        "families": [f for f in _FAMILIES if f in families],
         "bias": "accumulator_grid" if raw.get("bias_domain") == "accumulator" else "float",
         "calibration": {"samples": policy.get("calibration_count", DEFAULT_RECIPE["calibration"]["samples"]),
                         "observer_epsilon": policy.get("observer_epsilon",
@@ -180,9 +184,9 @@ def load_recipe(recipe: str | Path | Mapping[str, Any] | None = None, *,
         source.update(extra)
     else:
         raise RecipeError(f"schema: expected {SCHEMA!r} or {MERLIN_SCHEMA!r}, got {raw.get('schema')!r}")
-    families = native.get("families", ["contraction"])
-    if list(families) != ["contraction"]:
-        raise RecipeError(f"families: only {list(_FAMILIES)} is supported, got {families}")
+    families = list(native.get("families", ["contraction"]))
+    if "contraction" not in families or set(families) - set(_FAMILIES) or len(set(families)) != len(families):
+        raise RecipeError(f"families: 'contraction' plus optionally 'activation_contraction', got {families}")
     bias = native.get("bias", "float")
     if bias not in _BIASES:
         raise RecipeError(f"bias: one of {_BIASES}")
@@ -199,6 +203,7 @@ def load_recipe(recipe: str | Path | Mapping[str, Any] | None = None, *,
     return Recipe(
         activation=_tensor_spec(native.get("activation"), role="activation"),
         weight=_tensor_spec(native.get("weight"), role="weight"),
+        families=tuple(f for f in _FAMILIES if f in families),
         bias=bias, include=include, exclude=exclude,
         calibration_samples=samples, observer_epsilon=float(epsilon), source=source,
     )
@@ -323,5 +328,92 @@ def bias_onto_accumulator_grid(graph_module: Any) -> dict[str, Any]:
     return {"sites": sites, "channels": channels, "max_change_in_steps": worst}
 
 
+_SDPA_FIELDS = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
+_INHERITED_META = ("nn_module_stack", "source_fn_stack", "stack_trace", "from_node")
+
+
+def spell_attention(graph_module: Any) -> list[dict[str, Any]]:
+    """Rewrite each fused attention call as two matmuls around a softmax, in place.
+
+    ``scaled_dot_product_attention`` hides both of its contractions from an operator
+    annotation. This is its math definition: ``Q @ K^T`` times the scale, a floating mask
+    added or a boolean mask filling excluded scores with ``-inf``, a softmax over the key
+    axis (a row with no admitted key is zero, SDPA's rule), and ``P @ V``; half-precision
+    operands are computed in f32. Dropout, the causal flag and grouped-query broadcast stay
+    fused and are reported. Returns ``{"node", "status", "why"}`` per call.
+    """
+    import math
+
+    import torch
+    from torch._guards import detect_fake_mode
+
+    aten = torch.ops.aten
+    half = (torch.float16, torch.bfloat16)
+    graph = graph_module.graph
+    rows: list[dict[str, Any]] = []
+    for node in list(graph.nodes):
+        if node.op != "call_function" or node.target != aten.scaled_dot_product_attention.default:
+            continue
+        bound = dict(zip(_SDPA_FIELDS, node.args))
+        bound.update(node.kwargs)
+        query, key, value, mask = bound["query"], bound["key"], bound["value"], bound.get("attn_mask")
+        vals = [x.meta.get("val") if isinstance(x, torch.fx.Node) else None for x in (query, key, value, mask)]
+        why = None
+        if float(bound.get("dropout_p") or 0.0) != 0.0:
+            why = "dropout"
+        elif bound.get("is_causal"):
+            why = "causal flag"
+        elif bound.get("enable_gqa"):
+            why = "grouped-query broadcast"
+        elif not all(isinstance(v, torch.Tensor) and v.is_floating_point() and v.dim() >= 2 for v in vals[:3]):
+            why = "operands are not observed floating tensors of rank >= 2"
+        elif mask is not None and not isinstance(vals[3], torch.Tensor):
+            why = "mask is not an observed tensor"
+        if why is not None:
+            rows.append({"node": node.name, "status": "kept", "why": why})
+            continue
+        scale = bound.get("scale")
+        scale = float(scale) if scale is not None else 1.0 / math.sqrt(int(vals[0].shape[-1]))
+        mode = detect_fake_mode([v for v in vals if v is not None])
+
+        def emit(target, *args, _node=node, _mode=mode):
+            created = graph.call_function(target, args)
+            created.meta.update({k: _node.meta[k] for k in _INHERITED_META if k in _node.meta})
+            observed = [a.meta["val"] if isinstance(a, torch.fx.Node) else a for a in args]
+            with _mode:
+                created.meta["val"] = target(*observed)
+            return created
+
+        out_dtype = vals[0].dtype
+        boolean = mask is not None and vals[3].dtype == torch.bool
+        with graph.inserting_before(node):
+            if out_dtype in half:
+                query, key, value = (emit(aten.to.dtype, x, torch.float32) for x in (query, key, value))
+                if mask is not None and not boolean and vals[3].dtype != torch.float32:
+                    mask = emit(aten.to.dtype, mask, torch.float32)
+            scores = emit(aten.matmul.default, query, emit(aten.transpose.int, key, -2, -1))
+            scores = emit(aten.mul.Tensor, scores, scale)
+            if boolean:
+                scores = emit(aten.masked_fill.Scalar, scores, emit(aten.logical_not.default, mask), float("-inf"))
+            elif mask is not None:
+                scores = emit(aten.add.Tensor, scores, mask)
+            probs = emit(aten._softmax.default, scores, -1, False)
+            if boolean:
+                empty = emit(aten.eq.Scalar, emit(aten.amax.default, scores, [-1], True), float("-inf"))
+                probs = emit(aten.where.ScalarSelf, empty, 0.0, probs)
+            result = emit(aten.matmul.default, probs, value)
+            if out_dtype in half:
+                result = emit(aten.to.dtype, result, out_dtype)
+        observed, expected = result.meta["val"], node.meta["val"]
+        if tuple(observed.shape) != tuple(expected.shape) or observed.dtype != expected.dtype:
+            raise RecipeError(f"spelled attention {node.name} changed its result type")
+        node.replace_all_uses_with(result)
+        graph.erase_node(node)
+        rows.append({"node": node.name, "status": "spelled", "why": ""})
+    if rows:
+        graph_module.recompile()
+    return rows
+
+
 __all__ = ["DEFAULT_RECIPE", "Recipe", "RecipeError", "SCHEMA", "bias_onto_accumulator_grid",
-           "load_recipe", "quantization_spec"]
+           "load_recipe", "quantization_spec", "spell_attention"]

@@ -44,7 +44,7 @@ Each `programs[]` entry:
 | `results[]` | `index`, `dtype`, `shape`, `golden` file and `key` |
 | `aten_ops` | ATen operator counts of the decomposed program that was imported |
 | `census` | `ops`, `integer_contractions`, `float_contractions`, `quantize_ops`, `opaque_calls` |
-| `quantization` | int8: `annotated` per operator, `excluded`, `calibration_samples`, `integerized`, `bias_grid`, `integer_reference.status`, `agreement` with `reference_fp32` (`cosine`, `max_abs`, `rel_rmse`), `quantize_goldens` (count) |
+| `quantization` | int8: `annotated` per operator, `excluded`, `calibration_samples`, `integerized` (quantized contraction nodes rewritten), `integer_contractions` (integer contractions emitted; a batched matmul becomes one per batch), `attention_spelled`, `bias_grid`, `integer_reference.status`, `agreement` with `reference_fp32` (`cosine`, `max_abs`, `rel_rmse`), `quantize_goldens` (count) |
 
 Each `bindings[]` entry says that a result of one program is passed as an input of
 another when the programs run in sequence:

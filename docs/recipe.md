@@ -23,6 +23,9 @@ then rewritten as integer contractions (`m2m.quantize.integerize`).
 }
 ```
 
+- `families`: `contraction` (required) and optionally `activation_contraction`, which spells
+  fused attention as `Q @ K^T`, softmax, `P @ V` and quantizes every matmul between two
+  run-time activations with the activation spec on both operands (static per-tensor scales).
 - `activation.observer`: `histogram` (L2-optimal range) or `minmax`.
 - `weight.channels_per_scale`: channel scales shared by each group of that many
   output channels (the largest range in the group, so no channel clips).
@@ -40,10 +43,10 @@ A Merlin recipe is projected onto the native schema:
 
 | Merlin field | Treatment |
 | --- | --- |
-| `activation`, `weight`, `families` (`contraction`), `bias_domain`, `accumulator_dtype` (`int32`), `status` (`derived`), `framework_capture_policy.calibration_count` and `observer_epsilon` | consumed |
+| `activation`, `weight`, `families` (`contraction`, `activation_contraction`), `bias_domain`, `accumulator_dtype` (`int32`), `status` (`derived`), `framework_capture_policy.calibration_count` and `observer_epsilon` | consumed |
 | `why`, `methodology`, `recipe_sha256`, `target`, `unit`, `unquantized`, `underivable`, `float_island`, `software_numerical_engine`, `recovery` (all false) | recorded in `bundle.json` |
 | every other field (`epilogue`, `software_admission`, `operand_sum_grid`, `dynamic`, `integer_mean`, ...), other families, active `recovery` | refused; with `--drop-extensions`, dropped and listed in `bundle.json` |
 
 Dropped fields describe target-shaped integer rewrites (requantizing epilogues,
-shared-grid residual sums, dynamic activation contractions). A capture without them
+shared-grid residual sums, per-head activation-contraction scales). A capture without them
 is a portable W8A8 program, not the program those fields describe.

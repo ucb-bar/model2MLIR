@@ -101,7 +101,7 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     quantized, stats = quantize(program.module, program.inputs, recipe, calibration=calibration)
     contractions = sum(stats["annotated"].values())
     if not contractions:  # nothing the recipe selects: the program stays in float
-        return None, {**stats, "integerized": 0}, [], None
+        return None, {**stats, "integerized": 0, "integer_contractions": 0}, [], None
     reference = run_pt2e_integer_reference(quantized, program.inputs, expected_contractions=contractions)
     integer, receipt = integerize_pt2e(quantized, program.inputs)
     if receipt["refusals"]:
@@ -115,6 +115,7 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     expected = _outputs(reference.output)
     match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))
     record = {**stats, "integerized": receipt["quantized_contractions_integerized"],
+              "integer_contractions": receipt["integer_mm_emitted"],
               "integer_reference": {"status": "match" if match else "mismatch",
                                     "contractions": reference.contraction_count}}
     if not match:
@@ -182,6 +183,9 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         if result.opaque_calls and not allow_opaque:
             raise CaptureError(f"{program.name}: ops left as opaque calls: {result.opaque_calls}")
         program_census = census(result.module)
+        if record is not None and record["integer_contractions"] != program_census["integer_contractions"]:
+            raise CaptureError(f"{program.name}: {record['integer_contractions']} integer contractions emitted, "
+                               f"{program_census['integer_contractions']} in the MLIR")
         if quantize_goldens is not None and len(quantize_goldens) != program_census["quantize_ops"]:
             raise CaptureError(f"{program.name}: {len(quantize_goldens)} quantize nodes, "
                                f"{program_census['quantize_ops']} quant_ext ops")

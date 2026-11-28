@@ -48,7 +48,8 @@ def test_release_workload_captures_cleanly(workload, fmt, session, tmp_path):
         if fmt == "int8" and program["quantization"]["annotated"]:
             record = program["quantization"]
             assert record["integer_reference"]["status"] == "match"
-            assert census["integer_contractions"] == record["integerized"] == sum(record["annotated"].values())
+            assert record["integerized"] == sum(record["annotated"].values())
+            assert census["integer_contractions"] == record["integer_contractions"] >= record["integerized"]
             assert census["quantize_ops"] > 0
         elif fmt == "fp32":
             assert census["integer_contractions"] == 0 and "quant_ext" not in census["dialects"]

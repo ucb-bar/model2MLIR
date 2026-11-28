@@ -99,3 +99,43 @@ def test_bias_moves_onto_the_accumulator_grid():
     assert stats["bias_grid"]["sites"] == 1 and stats["bias_grid"]["max_change_in_steps"] <= 0.5
     integer, receipt = integerize_pt2e(quantized, inputs)
     assert receipt["quantized_contractions_integerized"] == 1
+
+
+def test_activation_contractions_integerize_attention():
+    pytest.importorskip("torchao")
+    import m2m
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integerize import integerize_pt2e
+    from m2m.quantize.pt2e import quantize
+
+    class Attention(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q, self.k, self.v = (torch.nn.Linear(16, 16) for _ in range(3))
+
+        def forward(self, x, mask):
+            heads = lambda t: t.reshape(1, 6, 2, 8).transpose(1, 2)  # noqa: E731
+            out = torch.nn.functional.scaled_dot_product_attention(
+                heads(self.q(x)), heads(self.k(x)), heads(self.v(x)), attn_mask=mask)
+            return out.transpose(1, 2).reshape(1, 6, 16)
+
+    torch.manual_seed(0)
+    inputs = (torch.randn(1, 6, 16), torch.zeros(1, 1, 6, 6))
+    recipe = load_recipe({**DEFAULT_RECIPE, "families": ["contraction", "activation_contraction"]})
+    quantized, stats = quantize(Attention().eval(), inputs, recipe)
+    assert stats["attention_spelled"] == 1 and stats["annotated"] == {"linear": 3, "matmul": 2}
+    reference = run_pt2e_integer_reference(quantized, inputs, expected_contractions=5)
+    integer, receipt = integerize_pt2e(quantized, inputs)
+    assert receipt["quantized_contractions_integerized"] == 5 and receipt["integer_mm_emitted"] == 3 + 2 * 2
+    torch.testing.assert_close(integer(*inputs), reference.output, atol=0, rtol=0)
+    result = m2m.convert(integer, inputs)
+    assert not result.opaque_calls
+
+
+def test_merlin_attention_recipes_keep_activation_contractions():
+    for name in ("smolvla", "tiny_llama"):
+        raw = json.loads((Path(__file__).parent / "fixtures" / "recipes" / f"merlin_{name}.json").read_text())
+        recipe = load_recipe(raw, drop_extensions=True)
+        assert recipe.families == ("contraction", "activation_contraction")
+        assert "dynamic" in recipe.source["dropped"]
+        assert "families.operand_sum" in recipe.source["dropped"]

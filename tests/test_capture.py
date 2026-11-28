@@ -49,7 +49,7 @@ def test_int8_bundle_has_integer_contractions_and_exact_reference(bundles):
     (program,) = manifest["programs"]
     record = program["quantization"]
     assert record["annotated"] == {"conv2d": 2, "linear": 4}
-    assert record["integerized"] == 6 == program["census"]["integer_contractions"]
+    assert record["integerized"] == 6 == record["integer_contractions"] == program["census"]["integer_contractions"]
     assert record["integer_reference"]["status"] == "match"
     assert record["agreement"]["cosine"] > 0.99
     assert record["quantize_goldens"] == program["census"]["quantize_ops"] > 0
