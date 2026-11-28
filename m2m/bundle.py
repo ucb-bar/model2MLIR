@@ -1,0 +1,170 @@
+"""The ``m2m.bundle.v1`` capture bundle: model2MLIR's interface to Merlin.
+
+    <bundle>/bundle.json                    manifest, read first (see docs/bundle-contract.md)
+    <bundle>/recipe.json                    int8 only: the recipe applied, in m2m.quant_recipe.v1
+    <bundle>/workload.toml                  the resolved workload configuration
+    <bundle>/programs/<name>/model.mlir     generic-form MLIR, one public @forward
+    <bundle>/programs/<name>/weights.safetensors   every non-input argument, keyed by argument name
+    <bundle>/programs/<name>/inputs.npz     user inputs, keyed by argument name
+    <bundle>/programs/<name>/outputs.npz    golden outputs of the converted program (out0, out1, ...)
+    <bundle>/programs/<name>/reference_fp32.npz    int8 only: the float program's outputs
+
+Every function argument has exactly one source; shapes are static; paths are relative.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+SCHEMA = "m2m.bundle.v1"
+
+# numpy dtype name <-> MLIR element type spelling.
+_MLIR_DTYPE = {"float32": "f32", "float64": "f64", "float16": "f16", "int64": "i64",
+               "int32": "i32", "int16": "i16", "int8": "i8", "uint8": "ui8", "bool": "i1"}
+
+
+def mlir_dtype(array: np.ndarray) -> str:
+    try:
+        return _MLIR_DTYPE[array.dtype.name]
+    except KeyError:
+        raise ValueError(f"no bundle dtype for {array.dtype}") from None
+
+
+def to_numpy(tensor: Any) -> np.ndarray:
+    import torch
+
+    tensor = tensor.detach().cpu().contiguous()
+    if tensor.dtype == torch.bfloat16:
+        raise ValueError("bfloat16 tensors have no numpy dtype; capture in float32")
+    return tensor.numpy().copy()
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _tensor_entry(array: np.ndarray) -> dict[str, Any]:
+    return {"dtype": mlir_dtype(array), "shape": list(array.shape)}
+
+
+def write_program(directory: Path, *, mlir_text: str, arguments: Sequence[Any],
+                  outputs: Sequence[np.ndarray], reference_fp32: Sequence[np.ndarray] | None = None
+                  ) -> dict[str, Any]:
+    """Write one program's files; returns its ``programs[]`` entry (without census)."""
+    from safetensors.numpy import save_file
+
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / "model.mlir").write_text(mlir_text)
+    weights, inputs, rows = {}, {}, []
+    for argument in arguments:
+        array = to_numpy(argument.value)
+        source = "inputs.npz" if argument.kind == "input" else "weights.safetensors"
+        (inputs if argument.kind == "input" else weights)[argument.name] = array
+        rows.append({"index": argument.index, "name": argument.name, "kind": argument.kind,
+                     "target": argument.target, **_tensor_entry(array),
+                     "source": source, "key": argument.name})
+    save_file(weights, str(directory / "weights.safetensors"))
+    np.savez(directory / "inputs.npz", **inputs)
+    np.savez(directory / "outputs.npz", **{f"out{i}": a for i, a in enumerate(outputs)})
+    results = [{"index": i, **_tensor_entry(a), "golden": "outputs.npz", "key": f"out{i}"}
+               for i, a in enumerate(outputs)]
+    if reference_fp32 is not None:
+        np.savez(directory / "reference_fp32.npz",
+                 **{f"out{i}": a for i, a in enumerate(reference_fp32)})
+    files = {path.name: {"sha256": sha256(path), "bytes": path.stat().st_size}
+             for path in sorted(directory.iterdir())}
+    return {"entry": "forward", "files": files, "arguments": rows, "results": results}
+
+
+def write_manifest(bundle_dir: Path, manifest: Mapping[str, Any]) -> Path:
+    path = bundle_dir / "bundle.json"
+    path.write_text(json.dumps({"schema": SCHEMA, **manifest}, indent=1, sort_keys=True) + "\n")
+    return path
+
+
+class BundleError(ValueError):
+    """The directory is not a valid ``m2m.bundle.v1`` bundle; lists every problem."""
+
+
+def _load_tensors(path: Path) -> dict[str, np.ndarray]:
+    if path.suffix == ".safetensors":
+        from safetensors.numpy import load_file
+
+        return load_file(str(path))
+    with np.load(path, allow_pickle=False) as data:
+        return {key: data[key] for key in data.files}
+
+
+def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> dict[str, Any]:
+    """Check a bundle against the contract; returns ``bundle.json`` or raises ``BundleError``."""
+    from xdsl.dialects.builtin import TensorType
+
+    from m2m.ir.text import parse_module
+
+    bundle_dir = Path(bundle_dir)
+    manifest = json.loads((bundle_dir / "bundle.json").read_text())
+    problems: list[str] = []
+    if manifest.get("schema") != SCHEMA:
+        problems.append(f"schema is {manifest.get('schema')!r}, expected {SCHEMA!r}")
+    for program in manifest.get("programs", []):
+        name, directory = program["name"], bundle_dir / program["dir"]
+        for file, record in program["files"].items():
+            path = directory / file
+            if not path.is_file():
+                problems.append(f"{name}: missing {file}")
+            elif sha256(path) != record["sha256"]:
+                problems.append(f"{name}: {file} sha256 differs from bundle.json")
+        if problems:
+            continue
+        text = (directory / "model.mlir").read_text()
+        module = parse_module(text)
+        module.verify()
+        func = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
+        if func.sym_name.data != program["entry"]:
+            problems.append(f"{name}: entry is @{func.sym_name.data}, expected @{program['entry']}")
+        calls = [op for op in module.walk() if op.name == "func.call"]
+        if calls and not allow_opaque:
+            problems.append(f"{name}: {len(calls)} opaque func.call ops")
+        sources = {"weights.safetensors": _load_tensors(directory / "weights.safetensors"),
+                   "inputs.npz": _load_tensors(directory / "inputs.npz")}
+        argument_types = list(func.function_type.inputs.data)
+        if len(argument_types) != len(program["arguments"]):
+            problems.append(f"{name}: {len(argument_types)} function arguments, "
+                            f"{len(program['arguments'])} in bundle.json")
+        for row, mlir_type in zip(program["arguments"], argument_types):
+            stored = sources[row["source"]].get(row["key"])
+            if stored is None:
+                problems.append(f"{name}: argument {row['index']} ({row['name']}) has no tensor")
+                continue
+            expected = _tensor_entry(stored)
+            declared = {"dtype": row["dtype"], "shape": row["shape"]}
+            actual = ({"dtype": str(mlir_type.element_type), "shape": list(mlir_type.get_shape())}
+                      if isinstance(mlir_type, TensorType) else None)
+            if not (expected == declared == actual):
+                problems.append(f"{name}: argument {row['index']} ({row['name']}) stored {expected}, "
+                                f"declared {declared}, function {actual}")
+        result_types = list(func.function_type.outputs.data)
+        goldens = _load_tensors(directory / "outputs.npz")
+        if len(result_types) != len(program["results"]):
+            problems.append(f"{name}: {len(result_types)} results, {len(program['results'])} in bundle.json")
+        for row, mlir_type in zip(program["results"], result_types):
+            golden = goldens.get(row["key"])
+            actual = {"dtype": str(mlir_type.element_type), "shape": list(mlir_type.get_shape())}
+            if golden is None or _tensor_entry(golden) != actual:
+                problems.append(f"{name}: result {row['index']} golden does not match {actual}")
+    if problems:
+        raise BundleError("; ".join(problems))
+    return manifest
+
+
+__all__ = ["BundleError", "SCHEMA", "mlir_dtype", "validate_bundle", "write_manifest", "write_program"]

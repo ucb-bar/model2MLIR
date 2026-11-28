@@ -1,0 +1,12 @@
+schema = "m2m.workload.v1"
+name = "smolvla"
+description = "LeRobot SmolVLA flow-matching policy, seeded random weights, reduced depth"
+entry = "model:build"
+requires = ["lerobot[smolvla]==0.5.1", "torchao==0.15.0"]
+seed = 0
+
+[params]
+vlm_layers = 2       # SmolVLM2 text layers kept (the expert follows the VLM)
+expert_layers = 2
+vision_layers = 2    # SigLIP encoder layers kept (12 in SmolVLM2-500M)
+image_size = 512     # matches the vision tower's position embeddings

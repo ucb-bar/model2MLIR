@@ -1,0 +1,10 @@
+schema = "m2m.workload.v1"
+name = "resnet50_v1_5"
+description = "torchvision ResNet-50 v1.5, seeded random weights, full depth"
+entry = "model:build"
+requires = ["torchvision==0.25.0"]
+seed = 0
+
+[params]
+batch = 1
+image_size = 224

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "m2m"
 version = "0.1.0"
 description = "PyTorch / TorchAO programs to standard MLIR (linalg-on-tensors)"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 readme = "README.md"
 license = { file = "LICENSE" }
 dependencies = [
@@ -20,9 +20,14 @@ dependencies = [
 quant = ["torchao>=0.15,<0.18"]
 dev = ["pytest"]
 
+[project.scripts]
+m2m = "m2m.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["m2m*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = ["slow: captures a release workload; needs its requirements (see tests/slow)"]

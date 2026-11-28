@@ -1,0 +1,101 @@
+"""Quantization recipes: native schema, Merlin quant_recipe_v1 projection, PT2E specs."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from m2m.quantize import DEFAULT_RECIPE, RecipeError, load_recipe
+
+MERLIN = json.loads((Path(__file__).parent / "fixtures" / "recipes" / "merlin_resnet50.json").read_text())
+
+
+def test_default_recipe_is_static_symmetric_w8a8():
+    recipe = load_recipe()
+    assert recipe.activation["granularity"] == "tensor" and recipe.weight["granularity"] == "channel"
+    assert recipe.bias == "float" and recipe.selects("layer1.0.conv1")
+    assert load_recipe(recipe.as_native()).as_native() == recipe.as_native()
+
+
+@pytest.mark.parametrize("field,value,message", [
+    ("activation.granularity", "channel", "activation.granularity"),
+    ("activation.observer", "percentile", "activation.observer"),
+    ("weight.dtype", "int4", "weight.dtype"),
+    ("weight.quant_min", -129, "weight.quant_min"),
+    ("weight.symmetric", False, "weight.symmetric"),
+    ("bias", "int32", "bias"),
+    ("families", ["contraction", "window_mean"], "families"),
+    ("calibration.samples", 0, "calibration.samples"),
+])
+def test_invalid_native_fields_are_named(field, value, message):
+    raw = copy.deepcopy(DEFAULT_RECIPE)
+    *path, leaf = field.split(".")
+    target = raw
+    for part in path:
+        target = target[part]
+    target[leaf] = value
+    with pytest.raises(RecipeError, match=message.replace(".", r"\.")):
+        load_recipe(raw)
+
+
+def test_unknown_fields_and_schemas_are_refused():
+    with pytest.raises(RecipeError, match="unknown recipe fields"):
+        load_recipe({**DEFAULT_RECIPE, "epilogue": {}})
+    with pytest.raises(RecipeError, match="schema"):
+        load_recipe({**DEFAULT_RECIPE, "schema": "other"})
+
+
+def test_merlin_recipe_extensions_are_refused_unless_dropped():
+    with pytest.raises(RecipeError, match="epilogue"):
+        load_recipe(MERLIN)
+    recipe = load_recipe(MERLIN, drop_extensions=True)
+    assert {"epilogue", "software_admission"} <= set(recipe.source["dropped"])
+    assert recipe.source["schema"] == "quant_recipe_v1"
+    assert recipe.source["recorded"]["target"] == MERLIN["target"]
+    assert recipe.bias == "accumulator_grid"
+    assert recipe.weight["channels_per_scale"] == MERLIN["weight"]["channels_per_scale"]
+    assert recipe.calibration_samples == MERLIN["framework_capture_policy"]["calibration_count"]
+
+
+def test_merlin_recipe_must_be_derived_with_int32_accumulation():
+    with pytest.raises(RecipeError, match="status"):
+        load_recipe({**MERLIN, "status": "underivable"}, drop_extensions=True)
+    with pytest.raises(RecipeError, match="accumulator_dtype"):
+        load_recipe({**MERLIN, "accumulator_dtype": "int16"}, drop_extensions=True)
+
+
+def test_selection_patterns():
+    recipe = load_recipe({**DEFAULT_RECIPE, "select": {"include": ["*"], "exclude": ["fc", "layer4.*"]}})
+    assert recipe.selects("layer1.0.conv1")
+    assert not recipe.selects("fc") and not recipe.selects("layer4.2.conv3")
+
+
+def test_grouped_channel_observer_shares_each_groups_range():
+    pytest.importorskip("torchao")
+    from m2m.quantize.recipe import grouped_channel_observer
+
+    observer = grouped_channel_observer()(channels_per_scale=2, qscheme=torch.per_channel_symmetric,
+                                          dtype=torch.int8, quant_min=-127, quant_max=127, ch_axis=0)
+    observer(torch.tensor([[1.0], [-4.0], [2.0], [0.5], [3.0]]))
+    scales, _ = observer.calculate_qparams()
+    assert torch.equal(scales[0], scales[1]) and torch.equal(scales[2], scales[3])
+    assert not torch.equal(scales[1], scales[2])
+
+
+def test_bias_moves_onto_the_accumulator_grid():
+    pytest.importorskip("torchao")
+    from m2m.quantize.integerize import integerize_pt2e
+    from m2m.quantize.pt2e import quantize
+
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(8, 4)).eval()
+    inputs = (torch.randn(2, 8),)
+    recipe = load_recipe({**DEFAULT_RECIPE, "bias": "accumulator_grid"})
+    quantized, stats = quantize(model, inputs, recipe)
+    assert stats["bias_grid"]["sites"] == 1 and stats["bias_grid"]["max_change_in_steps"] <= 0.5
+    integer, receipt = integerize_pt2e(quantized, inputs)
+    assert receipt["quantized_contractions_integerized"] == 1

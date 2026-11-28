@@ -1,25 +1,15 @@
 ---
-description: Lower a PyTorch model to standard-dialect MLIR (linalg-on-tensors) with model2MLIR
-argument-hint: <loader.py> [--quant int8_weight_only|float8_weight_only_e4m3] [--backend auto|torch_mlir|fx_importer] [--out file.mlir]
+description: Capture a workload to an m2m.bundle.v1 bundle and inspect it
+argument-hint: <workload> --format fp32|int8 --out <dir> [--recipe recipe.json] [--set key=value]
 ---
-Lower a **PyTorch** model to standard-dialect MLIR using model2MLIR (the `m2m` package).
+Capture a model2MLIR workload and inspect the result.
 
 Arguments: `$ARGUMENTS`
 
-The first argument is a path to a Python file exposing
-`get_model_and_inputs() -> (torch.nn.Module, tuple[Tensor, ...])`
-(see `workloads/tiny_llama/loader.py` for the convention). Then run:
-
-```bash
-m2m lower-torch $ARGUMENTS
-```
-
-Guidance:
-- Run inside the venv that has the model's deps **and** `m2m` installed
-  (`uv pip install -e /path/to/model2MLIR --no-deps`). For in-repo workloads, the right
-  venv + command are documented in `workloads/<model>/README.md`.
-- Backends: `auto` tries torch-mlir (0-opaque when it works) then the FXImporter; pass
-  `--backend fx_importer` for vision-heavy VLAs where torch-mlir OOMs.
-- Quantization is torchAO (`--quant int8_weight_only`, `--quant float8_weight_only_e4m3`).
-- After running, report: `frontend/path_taken`, `output_type`, the `linalg.*` vs opaque
-  `func.call` counts (use `m2m.coverage.opaque_report`), and the output `.mlir` path.
+1. Run `m2m capture $ARGUMENTS --inspect`. A workload is a name under `workloads/` or a
+   directory with a `workload.toml`. If its requirements are missing, create an
+   environment with `m2m env <workload>` and use the Python it prints.
+2. Read `<out>/inspect/REPORT.md` and the snippets it links. Report the program
+   census (ops, integer and float contractions, quantize ops, opaque calls) and, for
+   int8, the quantization record from `bundle.json`.
+3. If capture fails, report the error. Do not retry with `--allow-opaque` unless asked.

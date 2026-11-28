@@ -1,0 +1,198 @@
+"""Capture a workload into an ``m2m.bundle.v1`` bundle.
+
+For each program: build it, (int8) quantize, calibrate and integerize, compute the
+golden outputs of the exact module that is converted, convert, write, validate.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tomllib
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+
+from m2m import __version__
+from m2m.api import convert
+from m2m.bundle import to_numpy, validate_bundle, write_manifest, write_program
+from m2m.inspect import census
+from m2m.workload import Workload, load_workload
+
+FORMATS = ("fp32", "int8")
+
+
+class CaptureError(RuntimeError):
+    """The workload could not be captured as requested."""
+
+
+def _outputs(value: Any) -> list[np.ndarray]:
+    leaves, _ = torch.utils._pytree.tree_flatten(value)
+    return [to_numpy(leaf) for leaf in leaves if isinstance(leaf, torch.Tensor)]
+
+
+def _agreement(actual: list[np.ndarray], reference: list[np.ndarray]) -> dict[str, float]:
+    """Cosine, max |error| and relative RMS error over all float outputs together."""
+    pairs = [(a, r) for a, r in zip(actual, reference) if np.issubdtype(r.dtype, np.floating)]
+    if not pairs:
+        return {}
+    a = np.concatenate([x.astype(np.float64).ravel() for x, _ in pairs])
+    r = np.concatenate([y.astype(np.float64).ravel() for _, y in pairs])
+    norm = np.linalg.norm(a) * np.linalg.norm(r)
+    return {"cosine": float(a @ r / norm) if norm else 1.0,
+            "max_abs": float(np.max(np.abs(a - r))),
+            "rel_rmse": float(np.sqrt(np.mean((a - r) ** 2)) / (np.sqrt(np.mean(r ** 2)) or 1.0))}
+
+
+def _git_commit() -> str | None:
+    root = Path(__file__).resolve().parent.parent
+    try:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", "m2m"],
+                               capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return head + ("-dirty" if dirty else "")
+
+
+def _environment(workload: Workload) -> dict[str, str]:
+    packages = ["torch", "torchao", "xdsl", "numpy"]
+    packages += [r.split("==")[0].split(">")[0].split("[")[0] for r in workload.requires]
+    versions = {}
+    for package in packages:
+        try:
+            versions[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            pass
+    return dict(sorted(versions.items()))
+
+
+def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray]]:
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integerize import integerize_pt2e
+    from m2m.quantize.pt2e import quantize
+
+    calibration = None
+    if program.calibration is not None:
+        calibration = (program.calibration(i) for i in range(recipe.calibration_samples))
+    quantized, stats = quantize(program.module, program.inputs, recipe, calibration=calibration)
+    contractions = sum(stats["annotated"].values())
+    reference = run_pt2e_integer_reference(quantized, program.inputs, expected_contractions=contractions)
+    integer, receipt = integerize_pt2e(quantized, program.inputs)
+    if receipt["refusals"]:
+        raise CaptureError(f"{program.name}: contractions left in float: {receipt['refusals'][:3]}")
+    with torch.no_grad():
+        golden = _outputs(integer(*program.inputs))
+    expected = _outputs(reference.output)
+    match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))
+    record = {**stats, "integerized": receipt["quantized_contractions_integerized"],
+              "integer_reference": {"status": "match" if match else "mismatch",
+                                    "contractions": reference.contraction_count}}
+    if not match:
+        raise CaptureError(f"{program.name}: integerized outputs differ from the integer reference")
+    return integer, record, golden
+
+
+def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
+            recipe: str | Path | dict | None = None, seed: int | None = None,
+            overrides: list[str] = (), drop_extensions: bool = False,
+            allow_opaque: bool = False, conv_lowering: str | None = None) -> Path:
+    """Capture every program of ``workload``; returns the bundle directory."""
+    if format not in FORMATS:
+        raise CaptureError(f"format must be one of {FORMATS}")
+    if not isinstance(workload, Workload):
+        workload = load_workload(workload, list(overrides))
+    out = Path(out)
+    if out.exists():
+        raise CaptureError(f"{out} exists; captures never overwrite a bundle")
+    loaded_recipe = None
+    if format == "int8":
+        from m2m.quantize import load_recipe
+
+        loaded_recipe = load_recipe(recipe, drop_extensions=drop_extensions)
+    elif recipe is not None:
+        raise CaptureError("a recipe applies only to --format int8")
+
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    seed = workload.seed if seed is None else seed
+    staging = out.with_name(out.name + ".partial")
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    programs = []
+    for program in workload.build(seed=seed):
+        with torch.no_grad():
+            float_outputs = _outputs(program.module(*program.inputs))
+        module, record, golden, reference = program.module, None, float_outputs, None
+        if loaded_recipe is not None:
+            module, record, golden = _quantize(program, loaded_recipe)
+            reference = float_outputs
+            record["agreement"] = _agreement(golden, float_outputs)
+        result = convert(module, program.inputs, conv_lowering=conv_lowering)
+        if result.opaque_calls and not allow_opaque:
+            raise CaptureError(f"{program.name}: ops left as opaque calls: {result.opaque_calls}")
+        entry = write_program(staging / "programs" / program.name, mlir_text=result.mlir_text,
+                              arguments=result.arguments, outputs=golden, reference_fp32=reference)
+        programs.append({"name": program.name, "dir": f"programs/{program.name}", **entry,
+                         "aten_ops": result.aten_ops,
+                         "census": {k: v for k, v in census(result.module).items()
+                                    if k in ("ops", "integer_contractions", "float_contractions",
+                                             "quantize_ops", "opaque_calls")},
+                         "quantization": record})
+    config_text = (workload.root / "workload.toml").read_bytes()
+    (staging / "workload.toml").write_text(_toml(workload.config))
+    quantization = None
+    if loaded_recipe is not None:
+        (staging / "recipe.json").write_text(json.dumps(loaded_recipe.as_native(), indent=1) + "\n")
+        quantization = {"recipe": {"path": "recipe.json", **loaded_recipe.source}}
+    write_manifest(staging, {
+        "m2m": {"version": __version__, "git_commit": _git_commit()},
+        "environment": _environment(workload),
+        "workload": {"name": workload.name, "seed": seed, "params": dict(workload.params),
+                     "config_sha256": hashlib.sha256(config_text).hexdigest()},
+        "format": format,
+        "quantization": quantization,
+        "ir": {"level": "linalg-on-tensors", "form": "generic",
+               "quant_dialect": "quant_ext (m2m.ir.quant)" if loaded_recipe else None},
+        "programs": programs,
+        "bindings": [],
+    })
+    validate_bundle(staging, allow_opaque=allow_opaque)
+    staging.rename(out)
+    return out
+
+
+def _toml(config: dict[str, Any]) -> str:
+    """Write the resolved workload configuration (scalars, lists and nested tables)."""
+    def value(v: Any) -> str:
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return repr(v)
+        if isinstance(v, str):
+            return json.dumps(v)
+        if isinstance(v, list):
+            return "[" + ", ".join(value(x) for x in v) + "]"
+        raise TypeError(f"cannot write {type(v).__name__} to TOML")
+
+    def table(prefix: str, data: dict[str, Any]) -> list[str]:
+        lines = [f"{k} = {value(v)}" for k, v in data.items() if not isinstance(v, dict)]
+        for k, v in data.items():
+            if isinstance(v, dict):
+                name = f"{prefix}.{k}" if prefix else k
+                lines += ["", f"[{name}]", *table(name, v)]
+        return lines
+
+    text = "\n".join(table("", config)) + "\n"
+    tomllib.loads(text)  # the written configuration must read back
+    return text
+
+
+__all__ = ["CaptureError", "FORMATS", "capture"]

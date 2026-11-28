@@ -1,0 +1,91 @@
+"""``m2m`` command line: capture a workload, inspect a bundle, create a workload environment."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _capture(args: argparse.Namespace) -> int:
+    from m2m.capture import capture
+
+    out = capture(args.workload, format=args.format, out=args.out, recipe=args.recipe,
+                  seed=args.seed, overrides=args.set, drop_extensions=args.drop_extensions,
+                  allow_opaque=args.allow_opaque, conv_lowering=args.conv_lowering)
+    print(out)
+    if args.inspect:
+        from m2m.inspect import inspect_bundle
+
+        print(inspect_bundle(out, baseline=args.baseline) / "REPORT.md")
+    return 0
+
+
+def _inspect(args: argparse.Namespace) -> int:
+    from m2m.inspect import inspect_bundle
+
+    print(inspect_bundle(args.bundle, out=args.out, baseline=args.baseline) / "REPORT.md")
+    return 0
+
+
+def _env(args: argparse.Namespace) -> int:
+    """Create a virtual environment with this package and a workload's requirements."""
+    from m2m.workload import load_workload
+
+    workload = load_workload(args.workload)
+    uv = shutil.which("uv")
+    if uv is None:
+        print("m2m env needs uv (https://docs.astral.sh/uv/)", file=sys.stderr)
+        return 1
+    root = Path(args.root or os.environ.get("TMPDIR") or ".venvs") / f"m2m-{workload.name}"
+    python = root / "bin" / "python"
+    if not python.exists():
+        subprocess.run([uv, "venv", "--python", "3.12", str(root)], check=True)
+    repository = Path(__file__).resolve().parent.parent
+    subprocess.run([uv, "pip", "install", "--python", str(python), "-e", f"{repository}[quant,dev]",
+                    *workload.requires], check=True)
+    print(python)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="m2m", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    capture = commands.add_parser("capture", help="capture a workload into an m2m.bundle.v1 bundle")
+    capture.add_argument("workload", help="workload name under workloads/ or a directory")
+    capture.add_argument("--format", choices=("fp32", "int8"), required=True)
+    capture.add_argument("--out", required=True, type=Path)
+    capture.add_argument("--recipe", help="quantization recipe JSON (int8; default: static W8A8)")
+    capture.add_argument("--drop-extensions", action="store_true",
+                         help="capture a Merlin recipe without its fields beyond static contraction quantization")
+    capture.add_argument("--seed", type=int)
+    capture.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                         help="override a workload parameter")
+    capture.add_argument("--conv-lowering", choices=("auto", "direct", "grouped_direct", "im2col"))
+    capture.add_argument("--allow-opaque", action="store_true",
+                         help="write the bundle even if some ops remain opaque calls")
+    capture.add_argument("--inspect", action="store_true", help="also write <out>/inspect/")
+    capture.add_argument("--baseline", type=Path, help="with --inspect: bundle or .mlir to diff against")
+    capture.set_defaults(run=_capture)
+
+    inspect = commands.add_parser("inspect", help="census, snippets and REPORT.md for a bundle")
+    inspect.add_argument("bundle", type=Path)
+    inspect.add_argument("--out", type=Path, help="default: <bundle>/inspect")
+    inspect.add_argument("--baseline", type=Path, help="bundle or .mlir to diff against")
+    inspect.set_defaults(run=_inspect)
+
+    env = commands.add_parser("env", help="create a venv with a workload's requirements")
+    env.add_argument("workload")
+    env.add_argument("--root", help="parent directory (default: $TMPDIR)")
+    env.set_defaults(run=_env)
+
+    args = parser.parse_args(argv)
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
