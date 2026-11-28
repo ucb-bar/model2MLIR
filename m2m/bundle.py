@@ -1,14 +1,15 @@
 """The ``m2m.bundle.v1`` capture bundle: model2MLIR's interface to Merlin.
 
     <bundle>/bundle.json                    manifest, read first (see docs/bundle-contract.md)
-    <bundle>/recipe.json                    int8 only: the recipe applied, in m2m.quant_recipe.v1
+    <bundle>/recipe.json                    int8 only: the quant_recipe_v1 applied
     <bundle>/workload.toml                  the resolved workload configuration
     <bundle>/programs/<name>/model.mlir     generic-form MLIR, one public @forward
     <bundle>/programs/<name>/weights.safetensors   every non-input argument, keyed by argument name
     <bundle>/programs/<name>/inputs.npz     user inputs, keyed by argument name
     <bundle>/programs/<name>/outputs.npz    golden outputs of the converted program (out0, out1, ...)
     <bundle>/programs/<name>/reference_fp32.npz    int8 only: the float program's outputs
-    <bundle>/programs/<name>/quantize_goldens.npz  int8 only: every quantize's output, in program order
+    <bundle>/programs/<name>/int8_conversions.npz  int8 only: the value of every float -> int8
+                                            conversion (c<k> for the op marked prov.int8_conversion = k)
 
 Every function argument has exactly one source; shapes are static; paths are relative.
 """
@@ -60,7 +61,7 @@ def _tensor_entry(array: np.ndarray) -> dict[str, Any]:
 
 def write_program(directory: Path, *, mlir_text: str, arguments: Sequence[Any],
                   outputs: Sequence[np.ndarray], reference_fp32: Sequence[np.ndarray] | None = None,
-                  quantize_goldens: Sequence[np.ndarray] | None = None) -> dict[str, Any]:
+                  int8_conversion_goldens: Sequence[np.ndarray] | None = None) -> dict[str, Any]:
     """Write one program's files; returns its ``programs[]`` entry (without census)."""
     from safetensors.numpy import save_file
 
@@ -82,8 +83,9 @@ def write_program(directory: Path, *, mlir_text: str, arguments: Sequence[Any],
     if reference_fp32 is not None:
         np.savez(directory / "reference_fp32.npz",
                  **{f"out{i}": a for i, a in enumerate(reference_fp32)})
-    if quantize_goldens is not None:
-        np.savez(directory / "quantize_goldens.npz", **{f"q{i}": a for i, a in enumerate(quantize_goldens)})
+    if int8_conversion_goldens is not None:
+        np.savez(directory / "int8_conversions.npz",
+                 **{f"c{i}": a for i, a in enumerate(int8_conversion_goldens)})
     files = {path.name: {"sha256": sha256(path), "bytes": path.stat().st_size}
              for path in sorted(directory.iterdir())}
     return {"entry": "forward", "files": files, "arguments": rows, "results": results}
@@ -156,14 +158,16 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
             if not (expected == declared == actual):
                 problems.append(f"{name}: argument {row['index']} ({row['name']}) stored {expected}, "
                                 f"declared {declared}, function {actual}")
-        quantizes = [op for op in module.walk() if op.name == "quant_ext.quantize_per_tensor"]
-        if "quantize_goldens.npz" in program["files"]:
-            recorded = _load_tensors(directory / "quantize_goldens.npz")
-            expected = [_tensor_entry(recorded.get(f"q{i}", np.zeros(0))) for i in range(len(recorded))]
-            actual = [{"dtype": str(op.results[0].type.element_type), "shape": list(op.results[0].type.get_shape())}
-                      for op in quantizes]
-            if expected != actual:
-                problems.append(f"{name}: quantize_goldens.npz does not match the quant_ext ops in order")
+        if "int8_conversions.npz" in program["files"]:
+            marked = {op.attributes["prov.int8_conversion"].value.data: op for op in module.walk()
+                      if "prov.int8_conversion" in op.attributes}
+            recorded = _load_tensors(directory / "int8_conversions.npz")
+            expected = [_tensor_entry(recorded.get(f"c{i}", np.zeros(0))) for i in range(len(recorded))]
+            actual = [{"dtype": str(marked[k].results[0].type.element_type),
+                       "shape": list(marked[k].results[0].type.get_shape())} if k in marked else None
+                      for k in range(len(recorded))]
+            if expected != actual or len(marked) != len(recorded):
+                problems.append(f"{name}: int8_conversions.npz does not match the ops marked prov.int8_conversion")
         result_types = list(func.function_type.outputs.data)
         goldens = _load_tensors(directory / "outputs.npz")
         if len(result_types) != len(program["results"]):

@@ -36,7 +36,7 @@ def test_bundle_layout_and_manifest(bundles, fmt):
     (program,) = manifest["programs"]
     files = sorted(program["files"])
     assert files == sorted(["model.mlir", "weights.safetensors", "inputs.npz", "outputs.npz"]
-                           + (["reference_fp32.npz", "quantize_goldens.npz"] if fmt == "int8" else []))
+                           + (["reference_fp32.npz", "int8_conversions.npz"] if fmt == "int8" else []))
     assert program["census"]["opaque_calls"] == {}
     kinds = {row["kind"] for row in program["arguments"]}
     assert "input" in kinds and kinds <= {"input", "parameter", "buffer", "constant"}
@@ -48,16 +48,16 @@ def test_int8_bundle_has_integer_contractions_and_exact_reference(bundles):
     manifest = json.loads((bundles["int8"] / "bundle.json").read_text())
     (program,) = manifest["programs"]
     record = program["quantization"]
-    assert record["annotated"] == {"conv2d": 2, "linear": 4}
+    assert record["annotated"] == {"contraction": 6, "operand_sum": 0, "window_mean": 0}
     assert record["integerized"] == 6 == record["integer_contractions"] == program["census"]["integer_contractions"]
     assert record["integer_reference"]["status"] == "match"
     assert record["agreement"]["cosine"] > 0.99
-    assert record["quantize_goldens"] == program["census"]["quantize_ops"] > 0
+    assert record["int8_conversions"] == program["census"]["int8_conversions"] == program["census"]["quantize_ops"] > 0
     timing = manifest["timing"]
     assert timing["build_s"] >= 0 and all(timing["forward"][k] >= 0 for k in
                                           ("reference_and_quantize_s", "convert_s", "write_s"))
     recipe = json.loads((bundles["int8"] / "recipe.json").read_text())
-    assert recipe["schema"] == "m2m.quant_recipe.v1"
+    assert recipe["schema"] == "quant_recipe_v1"
     module = parse_module((bundles["int8"] / program["dir"] / "model.mlir").read_text())
     function = next(op for op in module.walk() if op.name == "func.func")
     assert not [arg for arg in function.body.block.args if not list(arg.uses)]  # no dead state arguments
@@ -137,11 +137,13 @@ def test_session_bindings_hold_producer_outputs(fmt, tmp_path):
 
     step_inputs = [row["key"] for row in programs["step"]["arguments"] if row["kind"] == "input"]
     head_input = [row["key"] for row in programs["head"]["arguments"] if row["kind"] == "input"][0]
-    np.testing.assert_array_equal(stored("step", "inputs.npz", step_inputs[0]), stored("encode", "outputs.npz", "out0"))
-    np.testing.assert_array_equal(stored("head", "inputs.npz", head_input), stored("step", "outputs.npz", "out0"))
+    # A bound input is the producer's floating-point output (its float reference when quantized).
+    produced = "reference_fp32.npz" if fmt == "int8" else "outputs.npz"
+    np.testing.assert_array_equal(stored("step", "inputs.npz", step_inputs[0]), stored("encode", produced, "out0"))
+    np.testing.assert_array_equal(stored("head", "inputs.npz", head_input), stored("step", produced, "out0"))
     if fmt == "int8":
-        assert programs["head"]["quantization"]["annotated"] == {}
-        assert "quantize_goldens.npz" not in programs["head"]["files"]
+        assert programs["head"]["quantization"]["integer_contractions"] == 0
+        assert "int8_conversions.npz" not in programs["head"]["files"]
         assert programs["step"]["census"]["integer_contractions"] == 1
 
 

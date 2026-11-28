@@ -1,52 +1,52 @@
-# Quantization recipes
+# Quantization recipes (`quant_recipe_v1`)
 
-`m2m capture --format int8` quantizes every selected `conv2d` and `linear` with
-TorchAO PT2E: a static per-tensor activation scale and a static weight scale per
-tensor or per output channel, both symmetric int8. Each contraction result stays
-f32; the next contraction quantizes its own input. The quantized contractions are
-then rewritten as integer contractions (`m2m.quantize.integerize`).
+`m2m capture --format int8 --recipe RECIPE.json` quantizes a workload as a `quant_recipe_v1`
+recipe describes. A recipe is data derived on the compiler side from a target (Merlin's
+`quant_recipe.derive`); model2MLIR realizes it on the PyTorch program with TorchAO PT2E and
+never names a target or a model. Without `--recipe`, the built-in default is a plain static
+W8A8 recipe (`m2m.quantize.DEFAULT_RECIPE`).
 
-## `m2m.quant_recipe.v1`
+Every field is either realized, recorded, or refused by name: a capture never drops a
+numerical requirement silently. `recipe_sha256`, when present, must equal the content digest.
 
-```json
-{
-  "schema": "m2m.quant_recipe.v1",
-  "activation": {"dtype": "int8", "granularity": "tensor", "symmetric": true,
-                 "observer": "histogram", "quant_min": -128, "quant_max": 127},
-  "weight": {"dtype": "int8", "granularity": "channel", "symmetric": true,
-             "observer": "minmax", "quant_min": -127, "quant_max": 127,
-             "channels_per_scale": 16},
-  "families": ["contraction"],
-  "bias": "float",
-  "select": {"include": ["*"], "exclude": ["fc"]},
-  "calibration": {"samples": 8, "observer_epsilon": 0.000244140625}
-}
-```
+## Realized fields
 
-- `families`: `contraction` (required) and optionally `activation_contraction`, which spells
-  fused attention as `Q @ K^T`, softmax, `P @ V` and quantizes every matmul between two
-  run-time activations with the activation spec on both operands (static per-tensor scales).
-- `activation.observer`: `histogram` (L2-optimal range) or `minmax`.
-- `weight.channels_per_scale`: channel scales shared by each group of that many
-  output channels (the largest range in the group, so no channel clips).
-- `bias`: `float`, or `accumulator_grid` to round each bias to
-  `round_half_even(b / (s_x * s_w))` accumulator steps.
-- `select`: `fnmatch` patterns over the deepest owning module path (`prov.fqn`).
-- `calibration.samples`: how many of the workload's calibration samples are observed.
-
-Without `--recipe`, the default is the example above without `channels_per_scale` and
-`exclude`.
-
-## Merlin `quant_recipe_v1`
-
-A Merlin recipe is projected onto the native schema:
-
-| Merlin field | Treatment |
+| Field | Meaning |
 | --- | --- |
-| `activation`, `weight`, `families` (`contraction`, `activation_contraction`), `bias_domain`, `accumulator_dtype` (`int32`), `status` (`derived`), `framework_capture_policy.calibration_count` and `observer_epsilon` | consumed |
-| `why`, `methodology`, `recipe_sha256`, `target`, `unit`, `unquantized`, `underivable`, `float_island`, `software_numerical_engine`, `recovery` (all false) | recorded in `bundle.json` |
-| every other field (`epilogue`, `software_admission`, `operand_sum_grid`, `dynamic`, `integer_mean`, ...), other families, active `recovery` | refused; with `--drop-extensions`, dropped and listed in `bundle.json` |
+| `activation` | int8, static, per-tensor, symmetric, `histogram` or `minmax` observer, `quant_min`/`quant_max` |
+| `weight` | int8, static, symmetric, `minmax`, per `tensor` or `channel`; `channels_per_scale` shares one scale over each run of that many output channels (the largest range in the group) |
+| `families` | `contraction` (required: conv2d, linear and matmuls against a stored weight); `activation_contraction` (matmuls between two run-time activations; needs `dynamic`); `operand_sum`, `window_mean` (an add or mean on the activation grid, only where every reader is a quantized contraction) |
+| `accumulator_dtype` | `int32` |
+| `bias_domain` | `accumulator`: without an epilogue, each bias is rounded onto its accumulator grid `s_x * s_w` (`bias_grid` in `bundle.json`); `float`: left as is |
+| `epilogue` | `integer_epilogue_v1`: each contraction is rewritten as its output path computes it: unit-scale int8 operands, an int32 bias code preloaded into the accumulator, an optional rectifier, one f32 multiplier per output channel, uniform over `columns_per_scale` columns, and at a requantizing exit (every reader quantizes the value anyway) a quantize of scale one |
+| `dynamic` | `dynamic_contractions_v1` with `scales: static_heads`: every placed activation contraction becomes int8 products with one static scale per head, calibrated on the calibration samples; `planes` (`softmax_output`, `softmax_partner`, `operand`, `residual_operand`) carry an operand on up to three int8 planes; `site_agreement` is a per-site bar (cosine and relative RMS error against the float contraction of the site's own operands) the capture refuses to miss |
+| `float_island` | operations held to at least fp32 |
+| `framework_capture_policy` | `calibration_count` (samples observed; 100 when absent) and `observer_epsilon` |
+| `software_admission` | the operation rows a target admits: a site is quantized only when some row for its family is not contradicted by the observed signature (operand dtype, accumulator dtype, rank, layout, scale granularity) |
+| `recovery` | must be all false |
 
-Dropped fields describe target-shaped integer rewrites (requantizing epilogues,
-shared-grid residual sums, per-head activation-contraction scales). A capture without them
-is a portable W8A8 program, not the program those fields describe.
+Placement: a leaf `Linear` or `Conv` with a weight is a contraction site, a pooling module
+a `window_mean` site; any other leaf module (a normalization, an unknown kind) keeps its
+arithmetic in float. Arithmetic owned by a container (a residual add, attention's matmuls)
+is placed by its own family.
+
+## Recorded fields
+
+`why`, `methodology`, `recipe_sha256`, `status` (must be `derived`), `target`, `unit`,
+`unquantized`, `underivable` and `software_numerical_engine` are carried in `recipe.json`
+but do not change the program.
+
+## Refused fields
+
+Anything else is refused with its name, notably the opt-in integer extensions of later
+recipe variants: `output_quantization`, `accumulator_residual`, `integer_mean`,
+`operand_sum_grid`, `projection_input_reuse`, `static_planes`, `numerical_selection`, a
+host-float epilogue bias, a native context readout (`dynamic.context_output`), a
+softmax-axis shift (`dynamic.smooth`), GPTQ weight rounding and active `recovery` steps.
+
+## The protocol recipes
+
+`tests/fixtures/recipes/merlin_{resnet50,smolvla,tiny_llama}.json` are the recipes the
+release workloads are deployed with (Merlin `examples/gemmini/protocol/recipes/`). With the
+workloads' pinned checkpoints, inputs and calibration data they reproduce the int8
+programs of Merlin's previous full-model pipeline exactly.

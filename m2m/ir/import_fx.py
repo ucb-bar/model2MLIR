@@ -47,6 +47,7 @@ from xdsl.dialects.builtin import (
     Float32Type,
     Float64Type,
     FunctionType,
+    IntegerAttr,
     ModuleOp,
     StringAttr,
     TensorType,
@@ -926,6 +927,11 @@ class FXImporter:
 
                         if result.result is not None:
                             value_map[node.name] = result.result
+                            conversion = (node.meta.get("custom") or {}).get("m2m_int8_conversion")
+                            if conversion is not None and isinstance(result.result.owner, Operation):
+                                # the op producing a recorded float -> int8 conversion (capture goldens)
+                                result.result.owner.attributes["prov.int8_conversion"] = IntegerAttr(
+                                    int(conversion), 64)
                         if result.results:
                             multi_results[node.name] = list(result.results)
 

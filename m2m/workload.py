@@ -3,13 +3,16 @@
     schema = "m2m.workload.v1"
     name = "tiny_llama"
     entry = "model:build"          # <module in the workload dir>:<function>
-    requires = ["transformers==5.3.0"]
+    requires = ["transformers==5.19.0"]
     seed = 0
+    [environment]
+    cpu_capability = "default"     # ATen CPU kernels the capture runs with (ATEN_CPU_CAPABILITY)
     [params]                       # overridable: m2m capture ... --set num_hidden_layers=4
-    num_hidden_layers = 2
+    num_hidden_layers = 22
 
 ``build(params, *, seed)`` returns the programs to capture. Everything that changes
-the captured program is in ``params``; there are no environment variables.
+the captured program is in ``params`` and ``environment``; model checkpoints come from
+the standard ``HF_HOME``/``TORCH_HOME`` caches, offline.
 """
 
 from __future__ import annotations
@@ -18,29 +21,35 @@ import copy
 import importlib.util
 import sys
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 SCHEMA = "m2m.workload.v1"
+#: ATen CPU kernel sets (``ATEN_CPU_CAPABILITY``); floating results depend on the one in use.
+CPU_CAPABILITIES = ("default", "avx2", "avx512")
 REPOSITORY_WORKLOADS = Path(__file__).resolve().parent.parent / "workloads"
 
 
 @dataclass
 class Program:
-    """One program of a workload: a module, its example inputs and calibration samples.
+    """One program of a workload: a module, its example inputs and its calibration corpus.
+
+    ``calibration`` returns the program's calibration samples in order (a finite iterable of
+    input tuples); a capture observes at most the recipe's count of them. Without one, the
+    example inputs are the only sample.
 
     ``bindings`` maps an input position to the ``(program, result index)`` that supplies it
     when the programs run in sequence. An input bound to an earlier program is replaced by
-    that program's captured output; a binding to the program itself (recurrent state) is
-    recorded only.
+    that program's floating-point output; a binding to the program itself (recurrent state)
+    is recorded only.
     """
 
     name: str
     module: Any
     inputs: tuple[Any, ...]
-    calibration: Callable[[int], tuple[Any, ...]] | None = None  # sample index -> inputs
+    calibration: Callable[[], Iterable[tuple[Any, ...]]] | None = None
     bindings: dict[int, tuple[str, int]] = field(default_factory=dict)
 
 
@@ -54,6 +63,7 @@ class Workload:
     requires: tuple[str, ...] = ()
     description: str = ""
     config: Mapping[str, Any] = field(default_factory=dict)  # the resolved workload.toml
+    cpu_capability: str = "default"  # ATEN_CPU_CAPABILITY the capture runs with
 
     def build(self, *, seed: int | None = None) -> list[Program]:
         module_name, function = self.entry.split(":")
@@ -113,11 +123,17 @@ def load_workload(workload: str | Path, overrides: list[str] = ()) -> Workload:
     if config.get("schema") != SCHEMA:
         raise ValueError(f"{config_path}: schema must be {SCHEMA!r}")
     params = apply_overrides(config.get("params", {}), list(overrides))
-    resolved = {**config, "params": params}
+    environment = dict(config.get("environment") or {})
+    if set(environment) - {"cpu_capability"}:
+        raise ValueError(f"{config_path}: [environment] holds only cpu_capability")
+    capability = str(environment.get("cpu_capability", "default"))
+    if capability not in CPU_CAPABILITIES:
+        raise ValueError(f"{config_path}: cpu_capability must be one of {CPU_CAPABILITIES}")
+    resolved = {**config, "params": params, "environment": {"cpu_capability": capability}}
     return Workload(name=config["name"], root=root.resolve(), entry=config["entry"],
                     seed=int(config.get("seed", 0)), params=params,
                     requires=tuple(config.get("requires", ())),
-                    description=config.get("description", ""), config=resolved)
+                    description=config.get("description", ""), config=resolved, cpu_capability=capability)
 
 
-__all__ = ["Program", "Workload", "apply_overrides", "load_workload"]
+__all__ = ["CPU_CAPABILITIES", "Program", "Workload", "apply_overrides", "load_workload"]

@@ -81,7 +81,7 @@ def static_w8a8(model: nn.Module, inputs: tuple, *, calibration=None, samples: i
 
     raw = {**DEFAULT_RECIPE,
            "weight": {**DEFAULT_RECIPE["weight"], "granularity": weight_granularity},
-           "calibration": {**DEFAULT_RECIPE["calibration"], "samples": samples}}
+           "framework_capture_policy": {**DEFAULT_RECIPE["framework_capture_policy"], "calibration_count": samples}}
     return quantize(model, inputs, load_recipe(raw), calibration=calibration)
 
 

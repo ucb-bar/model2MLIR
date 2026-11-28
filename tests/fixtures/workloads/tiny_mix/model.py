@@ -37,4 +37,4 @@ def build(params: dict, *, seed: int) -> list[Program]:
     torch.manual_seed(seed)
     model = TinyMix(int(params["channels"])).eval()
     return [Program("forward", model, _image(params, seed + 1),
-                    calibration=lambda i: _image(params, seed + 2 + i))]
+                    calibration=lambda: (_image(params, seed + 2 + i) for i in range(4)))]

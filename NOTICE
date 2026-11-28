@@ -3,8 +3,16 @@ Copyright 2026 UC Berkeley Architecture Research (UCB-BAR)
 
 model2MLIR is licensed under the MIT License (LICENSE).
 
-m2m/quantize/recipe.py is derived from Merlin
-(https://github.com/ucb-bar/merlin, commit 2451b8134a7995d4e73efa3a465f975a1d532727),
-Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR), and is licensed
-under the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt). The file header
-names its source files and states that it was modified.
+The following files are derived from Merlin (https://github.com/ucb-bar/merlin, branch
+mlsys27/full-model-optimization, commit e7df771e8d21a51d4a21a6eeaa50c1baa17a0006),
+Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR), and are licensed under
+the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt):
+
+  m2m/quantize/recipe.py
+  m2m/quantize/placement.py
+  m2m/quantize/epilogue.py
+  m2m/quantize/attention.py
+  m2m/quantize/pt2e.py
+
+Each file's header names its source files and states that it was modified.
+tests/fixtures/recipes/merlin_*.json are Merlin recipes (see tests/fixtures/recipes/README.md).

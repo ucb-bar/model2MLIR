@@ -26,7 +26,7 @@ def test_static_w8a8_pt2e_quantizes_conv_and_uses_calibration():
 
     x = (torch.randn(1, 3, 16, 16),)
     quantized, stats = static_w8a8(ConvNet().eval(), x, calibration=[x, x, x], samples=2)
-    assert stats["annotated"] == {"conv2d": 1, "linear": 1}
+    assert stats["annotated"] == {"contraction": 2, "operand_sum": 0, "window_mean": 0}
     assert stats["calibration_samples"] == 2
     assert stats["pruned_state_tensors"] == 2
     frozen = [v for k, v in quantized.state_dict().items() if k.startswith("_frozen_param")]

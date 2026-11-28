@@ -13,7 +13,10 @@ runtime mechanisms belong to Merlin or a backend, not here.
 - Lower each ATen operator to its exact semantics. Do not choose layouts, tiling or
   any other target-specific form; record provenance (`prov.*`) instead.
 - Never select behavior by model or workload name. Workload parameters live in
-  `workload.toml`; there are no environment-variable switches.
+  `workload.toml`; there are no environment-variable switches (the capture sets
+  `ATEN_CPU_CAPABILITY` itself from the workload's `[environment]`).
+- Quantization is what the `quant_recipe_v1` recipe says (`docs/recipe.md`). Realize a
+  recipe field exactly or refuse it by name; never drop or approximate one.
 - Changing the bundle or IR contract means updating `docs/bundle-contract.md`;
   renaming or removing a field changes the schema version.
 

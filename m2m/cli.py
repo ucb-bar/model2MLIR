@@ -11,10 +11,17 @@ from pathlib import Path
 
 
 def _capture(args: argparse.Namespace) -> int:
+    from m2m.workload import load_workload
+
+    workload = load_workload(args.workload, args.set)
+    if os.environ.get("ATEN_CPU_CAPABILITY") != workload.cpu_capability:
+        # ATen selects its CPU kernels when it loads: run the capture in a process that has the
+        # workload's kernel set, so floating results do not depend on this machine's CPU.
+        env = {**os.environ, "ATEN_CPU_CAPABILITY": workload.cpu_capability}
+        os.execve(sys.executable, [sys.executable, "-m", "m2m.cli", *sys.argv[1:]], env)
     from m2m.capture import capture
 
-    out = capture(args.workload, format=args.format, out=args.out, recipe=args.recipe,
-                  seed=args.seed, overrides=args.set, drop_extensions=args.drop_extensions,
+    out = capture(workload, format=args.format, out=args.out, recipe=args.recipe, seed=args.seed,
                   allow_opaque=args.allow_opaque, conv_lowering=args.conv_lowering)
     print(out)
     if args.inspect:
@@ -59,9 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     capture.add_argument("workload", help="workload name under workloads/ or a directory")
     capture.add_argument("--format", choices=("fp32", "int8"), required=True)
     capture.add_argument("--out", required=True, type=Path)
-    capture.add_argument("--recipe", help="quantization recipe JSON (int8; default: static W8A8)")
-    capture.add_argument("--drop-extensions", action="store_true",
-                         help="capture a Merlin recipe without its fields beyond static contraction quantization")
+    capture.add_argument("--recipe", help="quant_recipe_v1 JSON (int8; default: static W8A8)")
     capture.add_argument("--seed", type=int)
     capture.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                          help="override a workload parameter")

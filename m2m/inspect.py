@@ -92,6 +92,7 @@ def census(module: ModuleOp) -> dict[str, Any]:
         "integer_contractions": contractions["integer"],
         "float_contractions": contractions["float"],
         "quantize_ops": ops["quant_ext.quantize_per_tensor"],
+        "int8_conversions": sum(1 for op in module.walk() if "prov.int8_conversion" in op.attributes),
         "opaque_calls": dict(sorted(calls.items())),
         "prov_coverage": round(with_prov / top_level, 4) if top_level else 1.0,
         "arguments": len(func.args),
@@ -212,12 +213,16 @@ def _report(bundle: dict[str, Any], programs: dict[str, Any]) -> str:
                 f"{c['integer_contractions']} integer and {c['float_contractions']} float contractions, "
                 f"{c['quantize_ops']} quantize ops, opaque calls {c['opaque_calls'] or 'none'}, "
                 f"provenance on {c['prov_coverage']:.0%} of top-level ops.", ""]
-        if (q := entry.get("quantization")) and not q["annotated"]:
-            out += ["Quantization: the recipe selects no contraction here; the program is left in float.", ""]
+        if (q := entry.get("quantization")) and not q["integer_contractions"]:
+            out += ["Quantization: the recipe places no contraction here; the program is left in float.", ""]
         elif q:
-            out += [f"Quantization: annotated {q['annotated']}, integerized {q['integerized']}, "
-                    f"integer reference `{q['integer_reference']['status']}`, "
-                    f"agreement vs fp32 {json.dumps(q['agreement'])}.", ""]
+            heads, epilogue = q["static_heads"], q.get("epilogue") or {}
+            out += [f"Quantization: annotated {json.dumps(q['annotated'])}, integerized {q['integerized']}, "
+                    f"{q['integer_contractions']} integer contractions ({heads['integer_contractions']} in "
+                    f"{heads['rewritten']} static per-head attention sites), epilogue exits "
+                    f"{json.dumps(epilogue.get('by_exit'))}, {q['int8_conversions']} int8 conversions, "
+                    f"{q['calibration_samples']} calibration samples, integer reference "
+                    f"`{q['integer_reference']['status']}`, agreement vs fp32 {json.dumps(q['agreement'])}.", ""]
         out += ["### Dialects", "", _table(sorted(c["dialects"].items()), ("dialect", "ops")), "",
                 "### Element types", "", _table(list(c["element_types"].items()), ("type", "results")), "",
                 "### Families", "",

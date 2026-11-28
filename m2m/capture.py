@@ -7,6 +7,7 @@ golden outputs of the exact module that is converted, convert, write, validate.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import shutil
 import subprocess
@@ -74,16 +75,35 @@ def _environment(workload: Workload) -> dict[str, str]:
     return dict(sorted(versions.items()))
 
 
-def _quantize_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """The module's outputs and the output of every quantize op, in graph order."""
-    quantize = torch.ops.quantized_decomposed.quantize_per_tensor.default
-    recorded: list[np.ndarray] = []
+def _is_int8_conversion(node: Any) -> bool:
+    """A float -> int8 conversion: a quantize, or a cast of a rounded float grid to int8."""
+    if node.op != "call_function":
+        return False
+    if node.target is torch.ops.quantized_decomposed.quantize_per_tensor.default:
+        return True
+    value, source = node.meta.get("val"), node.args[0] if node.args else None
+    return (node.target in (torch.ops.aten._to_copy.default, torch.ops.aten.to.dtype)
+            and getattr(value, "dtype", None) == torch.int8
+            and getattr(getattr(source, "meta", {}).get("val"), "is_floating_point", lambda: False)())
+
+
+def _conversion_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """The module's outputs and the value of every float -> int8 conversion, in graph order.
+
+    Each conversion node is tagged ``custom["m2m_int8_conversion"] = k``; export keeps the
+    tag and the importer stamps it on the MLIR op as ``prov.int8_conversion``.
+    """
+    marked: dict[str, int] = {}
+    for node in module.graph.nodes:
+        if _is_int8_conversion(node):
+            node.meta.setdefault("custom", {})["m2m_int8_conversion"] = marked[node.name] = len(marked)
+    recorded: list[np.ndarray | None] = [None] * len(marked)
 
     class Recorder(torch.fx.Interpreter):
         def run_node(self, node: Any) -> Any:
             value = super().run_node(node)
-            if node.op == "call_function" and node.target is quantize:
-                recorded.append(to_numpy(value))
+            if node.name in marked:
+                recorded[marked[node.name]] = to_numpy(value)
             return value
 
     with torch.no_grad():
@@ -98,12 +118,16 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
 
     calibration = None
     if program.calibration is not None:
-        calibration = (program.calibration(i) for i in range(recipe.calibration_samples))
+        calibration = list(itertools.islice(program.calibration(), recipe.calibration_count))
     quantized, stats = quantize(program.module, program.inputs, recipe, calibration=calibration)
-    contractions = sum(stats["annotated"].values())
-    if not contractions:  # nothing the recipe selects: the program stays in float
-        return None, {**stats, "integerized": 0, "integer_contractions": 0}, [], None
-    reference = run_pt2e_integer_reference(quantized, program.inputs, expected_contractions=contractions)
+    float_only = {**stats, "integerized": 0, "integer_contractions": 0}
+    if quantized is None:
+        return None, float_only, [], None
+    annotated = stats["annotated"]["contraction"]
+    heads = stats["static_heads"]["integer_contractions"]
+    if not annotated and not heads:  # nothing the recipe places: the program stays in float
+        return None, float_only, [], None
+    reference = run_pt2e_integer_reference(quantized, program.inputs, expected_contractions=annotated)
     integer, receipt = integerize_pt2e(quantized, program.inputs)
     if receipt["refusals"]:
         raise CaptureError(f"{program.name}: contractions left in float: {receipt['refusals'][:3]}")
@@ -112,26 +136,30 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     integer.graph.eliminate_dead_code()
     integer.recompile()
     drop_unused_graph_state(integer)
-    golden, quantize_goldens = _quantize_outputs(integer, program.inputs)
+    golden, conversion_goldens = _conversion_outputs(integer, program.inputs)
     expected = _outputs(reference.output)
     match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))
     record = {**stats, "integerized": receipt["quantized_contractions_integerized"],
-              "integer_contractions": receipt["integer_mm_emitted"],
+              "integer_contractions": receipt["integer_mm_emitted"] + heads,
               "integer_reference": {"status": "match" if match else "mismatch",
                                     "contractions": reference.contraction_count}}
     if not match:
         raise CaptureError(f"{program.name}: integerized outputs differ from the integer reference")
-    record["quantize_goldens"] = len(quantize_goldens)
-    return integer, record, golden, quantize_goldens
+    record["int8_conversions"] = len(conversion_goldens)
+    return integer, record, golden, conversion_goldens
 
 
-def _bind_inputs(program: Any, goldens: dict[str, list[np.ndarray]]) -> None:
-    """Replace each input bound to an earlier program by that program's captured output."""
+def _bind_inputs(program: Any, float_outputs: dict[str, list[np.ndarray]]) -> None:
+    """Replace each input bound to an earlier program by that program's floating-point output.
+
+    A stage's inputs are the model's own state at that point, so a quantized stage is
+    captured and checked on the same inputs as its float reference.
+    """
     inputs = list(program.inputs)
     for index, (source, result) in sorted(program.bindings.items()):
         if source == program.name:
             continue  # recurrent state: the program's own example input is the initial value
-        value = torch.from_numpy(np.array(goldens[source][result]))
+        value = torch.from_numpy(np.array(float_outputs[source][result]))
         expected = inputs[index]
         if value.dtype != expected.dtype or value.shape != expected.shape:
             raise CaptureError(f"{program.name}: input {index} is {expected.dtype}{list(expected.shape)}, "
@@ -140,10 +168,18 @@ def _bind_inputs(program: Any, goldens: dict[str, list[np.ndarray]]) -> None:
     program.inputs = tuple(inputs)
 
 
+def _check_cpu_capability(workload: Workload) -> str:
+    observed = torch.backends.cpu.get_cpu_capability().lower()
+    if observed != workload.cpu_capability:
+        raise CaptureError(f"{workload.name} captures with ATen CPU capability {workload.cpu_capability!r}, "
+                           f"this process runs {observed!r}: set ATEN_CPU_CAPABILITY={workload.cpu_capability} "
+                           "(the m2m command does)")
+    return observed
+
+
 def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
             recipe: str | Path | dict | None = None, seed: int | None = None,
-            overrides: list[str] = (), drop_extensions: bool = False,
-            allow_opaque: bool = False, conv_lowering: str | None = None) -> Path:
+            overrides: list[str] = (), allow_opaque: bool = False, conv_lowering: str | None = None) -> Path:
     """Capture every program of ``workload``; returns the bundle directory."""
     if format not in FORMATS:
         raise CaptureError(f"format must be one of {FORMATS}")
@@ -156,10 +192,11 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     if format == "int8":
         from m2m.quantize import load_recipe
 
-        loaded_recipe = load_recipe(recipe, drop_extensions=drop_extensions)
+        loaded_recipe = load_recipe(recipe)
     elif recipe is not None:
         raise CaptureError("a recipe applies only to --format int8")
 
+    capability = _check_cpu_capability(workload)
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
     seed = workload.seed if seed is None else seed
@@ -167,20 +204,20 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    programs, bindings, goldens, timing = [], [], {}, {}
+    programs, bindings, float_goldens, timing = [], [], {}, {}
     started = time.perf_counter()
     built = workload.build(seed=seed)
     timing["build_s"] = round(time.perf_counter() - started, 3)
     for program in built:
         clock = time.perf_counter()
-        _bind_inputs(program, goldens)
+        _bind_inputs(program, float_goldens)
         bindings += [{"from": {"program": source, "result": result}, "to": {"program": program.name, "input": index}}
                      for index, (source, result) in sorted(program.bindings.items())]
         with torch.no_grad():
             float_outputs = _outputs(program.module(*program.inputs))
-        module, record, golden, reference, quantize_goldens = program.module, None, float_outputs, None, None
+        module, record, golden, reference, conversion_goldens = program.module, None, float_outputs, None, None
         if loaded_recipe is not None:
-            quantized, record, quantized_golden, quantize_goldens = _quantize(program, loaded_recipe)
+            quantized, record, quantized_golden, conversion_goldens = _quantize(program, loaded_recipe)
             if quantized is not None:
                 module, golden, reference = quantized, quantized_golden, float_outputs
                 record["agreement"] = _agreement(golden, float_outputs)
@@ -193,13 +230,13 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         if record is not None and record["integer_contractions"] != program_census["integer_contractions"]:
             raise CaptureError(f"{program.name}: {record['integer_contractions']} integer contractions emitted, "
                                f"{program_census['integer_contractions']} in the MLIR")
-        if quantize_goldens is not None and len(quantize_goldens) != program_census["quantize_ops"]:
-            raise CaptureError(f"{program.name}: {len(quantize_goldens)} quantize nodes, "
-                               f"{program_census['quantize_ops']} quant_ext ops")
+        if conversion_goldens is not None and len(conversion_goldens) != program_census["int8_conversions"]:
+            raise CaptureError(f"{program.name}: {len(conversion_goldens)} int8 conversions recorded, "
+                               f"{program_census['int8_conversions']} marked in the MLIR")
         entry = write_program(staging / "programs" / program.name, mlir_text=result.mlir_text,
                               arguments=result.arguments, outputs=golden, reference_fp32=reference,
-                              quantize_goldens=quantize_goldens)
-        goldens[program.name] = golden
+                              int8_conversion_goldens=conversion_goldens)
+        float_goldens[program.name] = float_outputs
         timing[program.name] = {"reference_and_quantize_s": round(quantized_at - clock, 3),
                                 "convert_s": round(converted_at - quantized_at, 3),
                                 "write_s": round(time.perf_counter() - converted_at, 3)}
@@ -207,17 +244,19 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                          "aten_ops": result.aten_ops,
                          "census": {k: v for k, v in program_census.items()
                                     if k in ("ops", "integer_contractions", "float_contractions",
-                                             "quantize_ops", "opaque_calls")},
+                                             "quantize_ops", "int8_conversions", "opaque_calls")},
                          "quantization": record})
     config_text = (workload.root / "workload.toml").read_bytes()
     (staging / "workload.toml").write_text(_toml(workload.config))
     quantization = None
     if loaded_recipe is not None:
-        (staging / "recipe.json").write_text(json.dumps(loaded_recipe.as_native(), indent=1) + "\n")
-        quantization = {"recipe": {"path": "recipe.json", **loaded_recipe.source}}
+        (staging / "recipe.json").write_text(json.dumps(loaded_recipe.body, indent=1, sort_keys=True) + "\n")
+        quantization = {"recipe": {"path": "recipe.json", "schema": loaded_recipe.body["schema"],
+                                   "sha256": loaded_recipe.sha256}}
     write_manifest(staging, {
         "m2m": {"version": __version__, "git_commit": _git_commit()},
-        "environment": _environment(workload),
+        "environment": {"packages": _environment(workload), "cpu_capability": capability,
+                        "threads": torch.get_num_threads()},
         "workload": {"name": workload.name, "seed": seed, "params": dict(workload.params),
                      "config_sha256": hashlib.sha256(config_text).hexdigest()},
         "format": format,

@@ -40,4 +40,6 @@ def test_build_is_seeded():
     assert first[0].module.stem[0].out_channels == 4
     for a, b in zip(first[0].module.state_dict().values(), second[0].module.state_dict().values()):
         assert torch.equal(a, b)
-    assert not torch.equal(first[0].calibration(0)[0], first[0].calibration(1)[0])
+    samples = list(first[0].calibration())
+    assert len(samples) == 4 and not torch.equal(samples[0][0], samples[1][0])
+    assert all(torch.equal(a[0], b[0]) for a, b in zip(samples, second[0].calibration()))

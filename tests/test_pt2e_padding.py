@@ -29,7 +29,7 @@ def test_string_padding_is_quantized_and_integerized():
         model = PaddedConv(padding, kernel, dilation).eval()
         inputs = (torch.randn(1, 3, 9, 9),)
         quantized, stats = static_w8a8(model, inputs, weight_granularity="tensor")
-        assert stats["annotated"] == {"conv2d": 1, "linear": 1}
+        assert stats["annotated"] == {"contraction": 2, "operand_sum": 0, "window_mean": 0}
         assert stats["conv2d_padding_normalizations"] == 1
         reference = run_pt2e_integer_reference(quantized, inputs, expected_contractions=2)
         integer, receipt = integerize_pt2e(quantized, inputs)
@@ -93,7 +93,7 @@ def test_string_padding_conv_folds_batch_norm_and_integerizes():
     model = nn.Sequential(nn.Conv2d(3, 4, 3, padding="same"), nn.BatchNorm2d(4), nn.ReLU()).eval()
     inputs = (torch.randn(1, 3, 8, 8),)
     quantized, stats = static_w8a8(model, inputs)
-    assert stats["annotated"] == {"conv2d": 1} and stats["conv2d_padding_normalizations"] == 1
+    assert stats["annotated"] == {"contraction": 1, "operand_sum": 0, "window_mean": 0} and stats["conv2d_padding_normalizations"] == 1
     assert not any("batch_norm" in str(node.target) for node in quantized.graph.nodes)
     integer, receipt = integerize_pt2e(quantized, inputs)
     assert receipt["conv2d_integerized"] == 1 and receipt["refusals"] == []

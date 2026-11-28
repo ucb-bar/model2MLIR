@@ -1,4 +1,4 @@
-"""Quantization recipes: native schema, Merlin quant_recipe_v1 projection, PT2E specs."""
+"""quant_recipe_v1 recipes: validation, the default recipe, PT2E specs and the bias grid."""
 
 from __future__ import annotations
 
@@ -10,15 +10,32 @@ import pytest
 import torch
 
 from m2m.quantize import DEFAULT_RECIPE, RecipeError, load_recipe
+from m2m.quantize.recipe import digest
 
-MERLIN = json.loads((Path(__file__).parent / "fixtures" / "recipes" / "merlin_resnet50.json").read_text())
+RECIPES = Path(__file__).parent / "fixtures" / "recipes"
+
+
+def protocol(name: str) -> dict:
+    return json.loads((RECIPES / f"merlin_{name}.json").read_text())
 
 
 def test_default_recipe_is_static_symmetric_w8a8():
     recipe = load_recipe()
-    assert recipe.activation["granularity"] == "tensor" and recipe.weight["granularity"] == "channel"
-    assert recipe.bias == "float" and recipe.selects("layer1.0.conv1")
-    assert load_recipe(recipe.as_native()).as_native() == recipe.as_native()
+    assert recipe.body["schema"] == "quant_recipe_v1" and recipe.families == ("contraction",)
+    assert recipe.body["activation"]["granularity"] == "tensor" and recipe.body["weight"]["granularity"] == "channel"
+    assert recipe.body["bias_domain"] == "accumulator" and recipe.calibration_count == 8
+    assert recipe.sha256 == digest(DEFAULT_RECIPE) == load_recipe(recipe.body).sha256
+
+
+@pytest.mark.parametrize("name", ["resnet50", "smolvla", "tiny_llama"])
+def test_protocol_recipes_are_realized_whole(name):
+    raw = protocol(name)
+    recipe = load_recipe(raw)
+    assert recipe.sha256 == raw["recipe_sha256"]
+    assert recipe.body["epilogue"]["schema"] == "integer_epilogue_v1"
+    assert recipe.body["weight"]["channels_per_scale"] == 16
+    if name != "resnet50":
+        assert recipe.body["dynamic"]["scales"] == "static_heads" and recipe.site_agreement is not None
 
 
 @pytest.mark.parametrize("field,value,message", [
@@ -27,51 +44,49 @@ def test_default_recipe_is_static_symmetric_w8a8():
     ("weight.dtype", "int4", "weight.dtype"),
     ("weight.quant_min", -129, "weight.quant_min"),
     ("weight.symmetric", False, "weight.symmetric"),
-    ("bias", "int32", "bias"),
-    ("families", ["contraction", "window_mean"], "families"),
-    ("calibration.samples", 0, "calibration.samples"),
+    ("weight.channels_per_scale", 0, "weight.channels_per_scale"),
+    ("bias_domain", "int32", "bias_domain"),
+    ("accumulator_dtype", "int16", "accumulator_dtype"),
+    ("status", "underivable", "status"),
+    ("families", ["window_mean"], "families"),
+    ("families", ["contraction", "activation_contraction"], "activation_contraction"),
+    ("framework_capture_policy.calibration_count", 0, "calibration_count"),
 ])
-def test_invalid_native_fields_are_named(field, value, message):
+def test_invalid_fields_are_named(field, value, message):
     raw = copy.deepcopy(DEFAULT_RECIPE)
     *path, leaf = field.split(".")
     target = raw
     for part in path:
         target = target[part]
     target[leaf] = value
-    with pytest.raises(RecipeError, match=message.replace(".", r"\.")):
+    with pytest.raises(RecipeError, match=message):
         load_recipe(raw)
 
 
-def test_unknown_fields_and_schemas_are_refused():
-    with pytest.raises(RecipeError, match="unknown recipe fields"):
-        load_recipe({**DEFAULT_RECIPE, "epilogue": {}})
-    with pytest.raises(RecipeError, match="schema"):
-        load_recipe({**DEFAULT_RECIPE, "schema": "other"})
+@pytest.mark.parametrize("change,message", [
+    (lambda r: r.update(operand_sum_grid={"schema": "shared_grid_operand_sum_v1"}), "operand_sum_grid"),
+    (lambda r: r.update(projection_input_reuse={}), "projection_input_reuse"),
+    (lambda r: r["epilogue"].update(output_quantization={}), "output_quantization"),
+    (lambda r: r["epilogue"]["bias"].update(mode="host_float"), "accumulator_preload"),
+    (lambda r: r["dynamic"].update(context_output="int8_value_grid"), "context_output"),
+    (lambda r: r["dynamic"].update(scales="per_row"), "static_heads"),
+    (lambda r: r["dynamic"].update(smooth="softmax_axis"), "smooth"),
+    (lambda r: r["recovery"].update(bias_correction=True), "bias_correction"),
+    (lambda r: r["weight"].update(rounding="gptq"), "rounding"),
+])
+def test_variant_extensions_are_refused_by_name(change, message):
+    raw = protocol("tiny_llama")
+    change(raw)
+    raw.pop("recipe_sha256")
+    with pytest.raises(RecipeError, match=message):
+        load_recipe(raw)
 
 
-def test_merlin_recipe_extensions_are_refused_unless_dropped():
-    with pytest.raises(RecipeError, match="epilogue"):
-        load_recipe(MERLIN)
-    recipe = load_recipe(MERLIN, drop_extensions=True)
-    assert {"epilogue", "software_admission"} <= set(recipe.source["dropped"])
-    assert recipe.source["schema"] == "quant_recipe_v1"
-    assert recipe.source["recorded"]["target"] == MERLIN["target"]
-    assert recipe.bias == "accumulator_grid"
-    assert recipe.weight["channels_per_scale"] == MERLIN["weight"]["channels_per_scale"]
-    assert recipe.calibration_samples == MERLIN["framework_capture_policy"]["calibration_count"]
-
-
-def test_merlin_recipe_must_be_derived_with_int32_accumulation():
-    with pytest.raises(RecipeError, match="status"):
-        load_recipe({**MERLIN, "status": "underivable"}, drop_extensions=True)
-    with pytest.raises(RecipeError, match="accumulator_dtype"):
-        load_recipe({**MERLIN, "accumulator_dtype": "int16"}, drop_extensions=True)
-
-
-def test_selection_patterns():
-    recipe = load_recipe({**DEFAULT_RECIPE, "select": {"include": ["*"], "exclude": ["fc", "layer4.*"]}})
-    assert recipe.selects("layer1.0.conv1")
-    assert not recipe.selects("fc") and not recipe.selects("layer4.2.conv3")
+def test_a_recipe_whose_content_changed_is_refused():
+    raw = protocol("resnet50")
+    raw["weight"]["channels_per_scale"] = 8
+    with pytest.raises(RecipeError, match="recipe_sha256"):
+        load_recipe(raw)
 
 
 def test_grouped_channel_observer_shares_each_groups_range():
@@ -94,48 +109,9 @@ def test_bias_moves_onto_the_accumulator_grid():
     torch.manual_seed(0)
     model = torch.nn.Sequential(torch.nn.Linear(8, 4)).eval()
     inputs = (torch.randn(2, 8),)
-    recipe = load_recipe({**DEFAULT_RECIPE, "bias": "accumulator_grid"})
-    quantized, stats = quantize(model, inputs, recipe)
+    quantized, stats = quantize(model, inputs, load_recipe())
     assert stats["bias_grid"]["sites"] == 1 and stats["bias_grid"]["max_change_in_steps"] <= 0.5
-    integer, receipt = integerize_pt2e(quantized, inputs)
+    _integer, receipt = integerize_pt2e(quantized, inputs)
     assert receipt["quantized_contractions_integerized"] == 1
-
-
-def test_activation_contractions_integerize_attention():
-    pytest.importorskip("torchao")
-    import m2m
-    from m2m.quantize.integer_reference import run_pt2e_integer_reference
-    from m2m.quantize.integerize import integerize_pt2e
-    from m2m.quantize.pt2e import quantize
-
-    class Attention(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.q, self.k, self.v = (torch.nn.Linear(16, 16) for _ in range(3))
-
-        def forward(self, x, mask):
-            heads = lambda t: t.reshape(1, 6, 2, 8).transpose(1, 2)  # noqa: E731
-            out = torch.nn.functional.scaled_dot_product_attention(
-                heads(self.q(x)), heads(self.k(x)), heads(self.v(x)), attn_mask=mask)
-            return out.transpose(1, 2).reshape(1, 6, 16)
-
-    torch.manual_seed(0)
-    inputs = (torch.randn(1, 6, 16), torch.zeros(1, 1, 6, 6))
-    recipe = load_recipe({**DEFAULT_RECIPE, "families": ["contraction", "activation_contraction"]})
-    quantized, stats = quantize(Attention().eval(), inputs, recipe)
-    assert stats["attention_spelled"] == 1 and stats["annotated"] == {"linear": 3, "matmul": 2}
-    reference = run_pt2e_integer_reference(quantized, inputs, expected_contractions=5)
-    integer, receipt = integerize_pt2e(quantized, inputs)
-    assert receipt["quantized_contractions_integerized"] == 5 and receipt["integer_mm_emitted"] == 3 + 2 * 2
-    torch.testing.assert_close(integer(*inputs), reference.output, atol=0, rtol=0)
-    result = m2m.convert(integer, inputs)
-    assert not result.opaque_calls
-
-
-def test_merlin_attention_recipes_keep_activation_contractions():
-    for name in ("smolvla", "tiny_llama"):
-        raw = json.loads((Path(__file__).parent / "fixtures" / "recipes" / f"merlin_{name}.json").read_text())
-        recipe = load_recipe(raw, drop_extensions=True)
-        assert recipe.families == ("contraction", "activation_contraction")
-        assert "dynamic" in recipe.source["dropped"]
-        assert "families.operand_sum" in recipe.source["dropped"]
+    float_bias = {**DEFAULT_RECIPE, "bias_domain": "float"}
+    assert quantize(model, inputs, load_recipe(float_bias))[1]["bias_grid"] is None

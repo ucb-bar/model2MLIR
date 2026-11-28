@@ -1,173 +1,227 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR)
 #
-# Derived from Merlin (https://github.com/ucb-bar/merlin, branch refactor/repository-layout,
-# commit 2451b8134a7995d4e73efa3a465f975a1d532727):
-#   src/merlin/compiler/quantization/torchao/rewrites/_recipe_specs.py  (_spec, _observer_name)
-#   src/merlin/compiler/quantization/torchao/rewrites/_recipe_observers.py  (grouped_channel_observer)
-#   src/merlin/compiler/quantization/torchao/graphs.py  (_bias_onto_accumulator_grid, spell_attention)
-#   src/merlin/compiler/quantization/torchao/calibration.py  (calibration_limit)
-# Modified: reduced to static int8 contraction quantization, a native recipe schema and a
-# strict projection of Merlin's quant_recipe_v1.
-"""Quantization recipes: what to quantize and how, independent of any target.
+# Derived from Merlin (https://github.com/ucb-bar/merlin, branch mlsys27/full-model-optimization,
+# commit e7df771e8d21a51d4a21a6eeaa50c1baa17a0006), src/merlin/targetgen/:
+#   _recipe_specs.py (_require, _spec, _observer_name, _recipe_operators)
+#   _recipe_observers.py (grouped_channel_observer, RepeatedObservationSkip)
+#   _recipe_quantizer.py (_bias_onto_accumulator_grid, spell_attention, calibration_limit)
+#   quant_recipe.py (digest, site_agreement_of)
+# Modified: one validated recipe object; only the fields this frontend realizes are accepted.
+"""Quantization recipes (``quant_recipe_v1``): what to quantize and how.
 
-A recipe names the activation and weight formats of every quantized contraction, which
-contractions are selected, the bias domain and the calibration policy. model2MLIR's own
-schema is ``m2m.quant_recipe.v1``. Merlin's ``quant_recipe_v1`` is accepted through a
-fixed consumption table: fields this frontend realizes are consumed, descriptive fields
-are recorded, and target-shaped integer rewrites are refused unless explicitly dropped.
+A recipe is data derived on the compiler side from a target; this frontend realizes it on
+the PyTorch program. A field is either realized here, recorded as provenance, or refused
+with its name: a capture never silently drops a numerical requirement.
+
+Realized: static int8 ``activation`` and ``weight`` specs (per-tensor activations; weights
+per tensor or per channel, optionally sharing scales over ``channels_per_scale`` output
+channels), the ``families`` to quantize (``contraction`` against stored weights,
+``activation_contraction``, ``operand_sum``, ``window_mean``), the ``bias_domain``, an
+``integer_epilogue_v1`` output path (:mod:`m2m.quantize.epilogue`), static per-head
+activation contractions (``dynamic``, :mod:`m2m.quantize.attention`), the ``float_island``
+precision check, the calibration policy and the ``software_admission`` screen.
 """
 
 from __future__ import annotations
 
 import copy
-import fnmatch
 import hashlib
 import json
+import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "m2m.quant_recipe.v1"
-MERLIN_SCHEMA = "quant_recipe_v1"
+SCHEMA = "quant_recipe_v1"
+DEFAULT_OBSERVER_EPSILON = 2**-12
+#: Calibration samples observed when the recipe's policy states no count.
+DEFAULT_CALIBRATION_COUNT = 100
+CONTRACTION, ACTIVATION_CONTRACTION = "contraction", "activation_contraction"
+OPERAND_SUM, WINDOW_MEAN = "operand_sum", "window_mean"
+FAMILIES = (CONTRACTION, ACTIVATION_CONTRACTION, OPERAND_SUM, WINDOW_MEAN)
 
+#: A plain static W8A8 recipe: int8 per-tensor activations, int8 per-channel weights, every
+#: stored-weight contraction quantized, each bias snapped to its accumulator grid.
 DEFAULT_RECIPE: dict[str, Any] = {
     "schema": SCHEMA,
-    "activation": {"dtype": "int8", "granularity": "tensor", "symmetric": True,
-                   "observer": "histogram", "quant_min": -128, "quant_max": 127},
-    "weight": {"dtype": "int8", "granularity": "channel", "symmetric": True,
-               "observer": "minmax", "quant_min": -127, "quant_max": 127},
-    "families": ["contraction"],
-    "bias": "float",
-    "select": {"include": ["*"], "exclude": []},
-    "calibration": {"samples": 8, "observer_epsilon": 2**-12},
+    "status": "derived",
+    "activation": {"dtype": "int8", "mode": "static", "granularity": "tensor", "symmetric": True,
+                   "observer": "histogram", "quant_min": -128, "quant_max": 127, "block": None},
+    "weight": {"dtype": "int8", "mode": "static", "granularity": "channel", "symmetric": True,
+               "observer": "minmax", "quant_min": -127, "quant_max": 127, "block": None},
+    "families": [CONTRACTION],
+    "accumulator_dtype": "int32",
+    "bias_domain": "accumulator",
+    "framework_capture_policy": {"calibration_count": 8, "observer_epsilon": DEFAULT_OBSERVER_EPSILON},
 }
 
-_ACTIVATION_OBSERVERS = ("histogram", "minmax")
-#: ``contraction``: conv2d/linear against stored weights (required);
-#: ``activation_contraction``: matmuls between two run-time activations (attention scores and
-#: values), each operand with the activation spec.
-_FAMILIES = ("contraction", "activation_contraction")
-_BIASES = ("float", "accumulator_grid")
-
-# Merlin quant_recipe_v1 fields: consumed, recorded as provenance, or refused.
-_MERLIN_CONSUMED = {"schema", "status", "activation", "weight", "families", "bias_domain",
-                    "accumulator_dtype", "framework_capture_policy"}
-_MERLIN_RECORDED = {"why", "methodology", "recipe_sha256", "target", "unit", "unquantized",
-                    "underivable", "float_island", "recovery", "software_numerical_engine"}
+_REALIZED = {"schema", "status", "activation", "weight", "families", "accumulator_dtype", "bias_domain",
+             "epilogue", "dynamic", "float_island", "recovery", "framework_capture_policy",
+             "software_admission"}
+_RECORDED = {"why", "methodology", "recipe_sha256", "target", "unit", "unquantized", "underivable",
+             "software_numerical_engine"}
+_TENSOR_FIELDS = {"dtype", "mode", "granularity", "symmetric", "observer", "quant_min", "quant_max",
+                  "block", "channels_per_scale"}
+_DYNAMIC_FIELDS = {"schema", "families", "scales", "planes", "smooth", "site_agreement"}
+_PLANE_SELECTORS = {"softmax_output", "operand", "softmax_partner", "residual_operand"}
 
 
 class RecipeError(ValueError):
     """The recipe cannot be realized; the message names the field and the reason."""
 
 
+def digest(body: Mapping[str, Any]) -> str:
+    """Identity of a recipe's content (``recipe_sha256``): everything but itself and ``why``."""
+    payload = {k: v for k, v in body.items() if k not in ("recipe_sha256", "why")}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class Recipe:
-    activation: Mapping[str, Any]
-    weight: Mapping[str, Any]
-    families: tuple[str, ...]
-    bias: str
-    include: tuple[str, ...]
-    exclude: tuple[str, ...]
-    calibration_samples: int
-    observer_epsilon: float
-    source: dict[str, Any] = field(default_factory=dict)  # schema, sha256, dropped, recorded
+    """A validated ``quant_recipe_v1`` body."""
 
-    def selects(self, fqn: str) -> bool:
-        return (any(fnmatch.fnmatchcase(fqn, p) for p in self.include)
-                and not any(fnmatch.fnmatchcase(fqn, p) for p in self.exclude))
+    body: Mapping[str, Any]
 
-    def as_native(self) -> dict[str, Any]:
-        """This recipe in model2MLIR's own schema (what a bundle's recipe.json holds)."""
-        return {"schema": SCHEMA, "activation": dict(self.activation), "weight": dict(self.weight),
-                "families": list(self.families), "bias": self.bias,
-                "select": {"include": list(self.include), "exclude": list(self.exclude)},
-                "calibration": {"samples": self.calibration_samples,
-                                "observer_epsilon": self.observer_epsilon}}
+    @property
+    def sha256(self) -> str:
+        return digest(self.body)
+
+    @property
+    def families(self) -> tuple[str, ...]:
+        return tuple(self.body["families"])
+
+    @property
+    def calibration_count(self) -> int:
+        return (self.body.get("framework_capture_policy") or {}).get("calibration_count",
+                                                                       DEFAULT_CALIBRATION_COUNT)
+
+    @property
+    def observer_epsilon(self) -> float:
+        return float((self.body.get("framework_capture_policy") or {}).get("observer_epsilon",
+                                                                             DEFAULT_OBSERVER_EPSILON))
+
+    @property
+    def site_agreement(self) -> Mapping[str, Any] | None:
+        return (self.body.get("dynamic") or {}).get("site_agreement")
 
 
-def _canonical_sha256(value: Mapping[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def _tensor_spec(spec: Any, *, role: str) -> dict[str, Any]:
+def _tensor_spec(spec: Any, *, role: str) -> None:
     if not isinstance(spec, Mapping):
         raise RecipeError(f"{role}: expected an object")
-    spec = dict(spec)
-    if spec.pop("block", None) is not None:
-        raise RecipeError(f"{role}.block: block scales are not supported")
-    if spec.pop("mode", "static") != "static":
-        raise RecipeError(f"{role}.mode: only static scales are supported")
+    if unknown := sorted(set(spec) - _TENSOR_FIELDS):
+        raise RecipeError(f"{role}: fields {unknown} are not realized by this frontend")
+    if spec.get("block") is not None:
+        raise RecipeError(f"{role}.block: block scales are not realized")
+    if spec.get("mode", "static") != "static":
+        raise RecipeError(f"{role}.mode: only static scales are realized")
     if spec.get("dtype") != "int8":
-        raise RecipeError(f"{role}.dtype: only int8 is supported, got {spec.get('dtype')!r}")
+        raise RecipeError(f"{role}.dtype: only int8 is realized, got {spec.get('dtype')!r}")
     if spec.get("symmetric") is not True:
-        raise RecipeError(f"{role}.symmetric: only symmetric scales are supported")
+        raise RecipeError(f"{role}.symmetric: only symmetric scales are realized")
     low, high = spec.get("quant_min"), spec.get("quant_max")
-    if type(low) is not int or type(high) is not int or not -128 <= low < high <= 127:
-        raise RecipeError(f"{role}.quant_min/quant_max: need int8 bounds, got {low!r}, {high!r}")
-    granularity = spec.get("granularity")
+    if type(low) is not int or type(high) is not int or not -128 <= low < 0 < high <= 127:
+        raise RecipeError(f"{role}.quant_min/quant_max: need signed int8 bounds, got {low!r}, {high!r}")
+    granularity, observer = spec.get("granularity"), spec.get("observer")
     if role == "activation":
         if granularity != "tensor":
             raise RecipeError("activation.granularity: static activation scales are per tensor")
-        if spec.setdefault("observer", "histogram") not in _ACTIVATION_OBSERVERS:
-            raise RecipeError(f"activation.observer: one of {_ACTIVATION_OBSERVERS}")
+        if observer not in (None, "histogram", "minmax"):
+            raise RecipeError("activation.observer: 'histogram' or 'minmax'")
     else:
         if granularity not in ("tensor", "channel"):
             raise RecipeError("weight.granularity: 'tensor' or 'channel'")
-        if spec.setdefault("observer", "minmax") != "minmax":
-            raise RecipeError("weight.observer: only 'minmax' (a stored weight is observed once)")
-        group = spec.get("channels_per_scale")
-        if group is not None and (granularity != "channel" or type(group) is not int or group < 1):
-            raise RecipeError("weight.channels_per_scale: a positive integer on channel scales")
-    allowed = {"dtype", "granularity", "symmetric", "observer", "quant_min", "quant_max",
-               "channels_per_scale"}
-    if unknown := sorted(set(spec) - allowed):
-        raise RecipeError(f"{role}: unknown fields {unknown}")
-    return spec
+        if observer not in (None, "minmax"):
+            raise RecipeError("weight.observer: 'minmax' (a stored weight is observed once)")
+    group = spec.get("channels_per_scale")
+    if group is not None and (role != "weight" or granularity != "channel" or type(group) is not int or group < 1):
+        raise RecipeError(f"{role}.channels_per_scale: a positive integer on weight channel scales")
 
 
-def _native(raw: Mapping[str, Any]) -> dict[str, Any]:
-    allowed = {"schema", "activation", "weight", "families", "bias", "select", "calibration"}
-    if unknown := sorted(set(raw) - allowed):
-        raise RecipeError(f"unknown recipe fields {unknown}")
-    return dict(raw)
+def _dynamic(block: Any, families: list[str]) -> None:
+    if not isinstance(block, Mapping) or block.get("schema") != "dynamic_contractions_v1":
+        raise RecipeError("dynamic: a dynamic_contractions_v1 block")
+    if unknown := sorted(set(block) - _DYNAMIC_FIELDS):
+        raise RecipeError(f"dynamic: fields {unknown} are not realized by this frontend")
+    if list(block.get("families") or ()) != [ACTIVATION_CONTRACTION] or ACTIVATION_CONTRACTION not in families:
+        raise RecipeError("dynamic.families: static per-head scales cover activation_contraction only")
+    if block.get("scales") != "static_heads":
+        raise RecipeError(f"dynamic.scales: only 'static_heads' is realized, got {block.get('scales')!r}")
+    if block.get("smooth") is not None:
+        raise RecipeError("dynamic.smooth: a softmax-axis shift is not realized")
+    planes = block.get("planes") or {}
+    if not isinstance(planes, Mapping) or set(planes) - _PLANE_SELECTORS or any(
+            type(v) is not int or not 1 <= v <= 3 for v in planes.values()):
+        raise RecipeError(f"dynamic.planes: 1..3 planes per selector of {sorted(_PLANE_SELECTORS)}")
+    if "operand" in planes and "residual_operand" in planes:
+        raise RecipeError("dynamic.planes: 'operand' and 'residual_operand' are exclusive")
+    bar = block.get("site_agreement")
+    if bar is not None and (
+            not isinstance(bar, Mapping) or set(bar) != {"schema", "cosine_min", "rel_rmse_max"}
+            or bar["schema"] != "dynamic_site_agreement_v1"
+            or any(type(bar[k]) is not float or not math.isfinite(bar[k]) for k in ("cosine_min", "rel_rmse_max"))
+            or not 0.0 < bar["cosine_min"] <= 1.0 or not bar["rel_rmse_max"] > 0.0):
+        raise RecipeError("dynamic.site_agreement: a dynamic_site_agreement_v1 bar")
 
 
-def _from_merlin(raw: Mapping[str, Any], *, drop_extensions: bool) -> tuple[dict[str, Any], dict]:
-    """Project Merlin's quant_recipe_v1 onto the native schema."""
+def _validate(raw: Mapping[str, Any]) -> None:
+    if raw.get("schema") != SCHEMA:
+        raise RecipeError(f"schema: expected {SCHEMA!r}, got {raw.get('schema')!r}")
+    if unknown := sorted(set(raw) - _REALIZED - _RECORDED):
+        raise RecipeError(f"fields {unknown} are not realized by this frontend")
     if raw.get("status") != "derived":
         raise RecipeError(f"status: the recipe is {raw.get('status')!r}, not derived")
+    if "recipe_sha256" in raw and raw["recipe_sha256"] != digest(raw):
+        raise RecipeError("recipe_sha256 does not match the recipe's content")
     if raw.get("accumulator_dtype") != "int32":
-        raise RecipeError("accumulator_dtype: only int32 accumulation is supported")
+        raise RecipeError("accumulator_dtype: only int32 accumulation is realized")
+    _tensor_spec(raw.get("activation"), role="activation")
+    _tensor_spec(raw.get("weight"), role="weight")
     families = list(raw.get("families") or ())
-    extensions = sorted(set(raw) - _MERLIN_CONSUMED - _MERLIN_RECORDED)
-    extra_families = [f for f in families if f not in _FAMILIES]
+    if CONTRACTION not in families or set(families) - set(FAMILIES) or len(set(families)) != len(families):
+        raise RecipeError(f"families: 'contraction' plus any of {FAMILIES[1:]}, got {families}")
+    if ACTIVATION_CONTRACTION in families and not raw.get("dynamic"):
+        raise RecipeError("families: activation_contraction is realized with static per-head scales (dynamic)")
+    if raw.get("dynamic") is not None:
+        _dynamic(raw["dynamic"], families)
+    if raw.get("bias_domain") not in ("accumulator", "float"):
+        raise RecipeError("bias_domain: 'accumulator' or 'float'")
+    if raw.get("epilogue") is not None:
+        from m2m.quantize.epilogue import EpilogueError, check
+
+        try:
+            check(raw["epilogue"])
+        except EpilogueError as error:
+            raise RecipeError(f"epilogue: {error}") from error
     recovery = raw.get("recovery") or {}
-    active_recovery = sorted(k for k, v in recovery.items() if v)
-    dropped = extensions + [f"families.{f}" for f in extra_families] + [f"recovery.{k}" for k in active_recovery]
-    if dropped and not drop_extensions:
-        raise RecipeError(f"fields beyond static contraction quantization: {dropped} "
-                          "(pass drop_extensions to capture without them)")
-    if "contraction" not in families:
-        raise RecipeError("families: the recipe quantizes no contraction")
+    if not isinstance(recovery, Mapping) or any(recovery.values()):
+        raise RecipeError(f"recovery: {sorted(k for k, v in recovery.items() if v)} are not realized")
+    island = raw.get("float_island")
+    if island is not None:
+        from m2m.quantize.epilogue import ISLAND_OPS
+
+        if not isinstance(island, Mapping) or island.get("dtype") != "fp32" or set(island) != {"dtype", "ops"} \
+                or set(island["ops"]) - set(ISLAND_OPS):
+            raise RecipeError(f"float_island: fp32 over operations among {sorted(ISLAND_OPS)}")
     policy = raw.get("framework_capture_policy") or {}
-    native = {
-        "schema": SCHEMA,
-        "activation": raw.get("activation"),
-        "weight": raw.get("weight"),
-        "families": [f for f in _FAMILIES if f in families],
-        "bias": "accumulator_grid" if raw.get("bias_domain") == "accumulator" else "float",
-        "calibration": {"samples": policy.get("calibration_count", DEFAULT_RECIPE["calibration"]["samples"]),
-                        "observer_epsilon": policy.get("observer_epsilon",
-                                                       DEFAULT_RECIPE["calibration"]["observer_epsilon"])},
-    }
-    recorded = {k: raw[k] for k in sorted(_MERLIN_RECORDED & set(raw))}
-    return native, {"dropped": dropped, "recorded": recorded}
+    if set(policy) - {"calibration_count", "observer_epsilon", "basis"}:
+        raise RecipeError(f"framework_capture_policy: fields {sorted(set(policy) - {'calibration_count', 'observer_epsilon', 'basis'})} "
+                          "are not realized")
+    count = policy.get("calibration_count", DEFAULT_CALIBRATION_COUNT)
+    epsilon = policy.get("observer_epsilon", DEFAULT_OBSERVER_EPSILON)
+    if type(count) is not int or count < 1:
+        raise RecipeError("framework_capture_policy.calibration_count: a positive integer")
+    if type(epsilon) not in (int, float) or not math.isfinite(epsilon) or epsilon <= 0:
+        raise RecipeError("framework_capture_policy.observer_epsilon: a finite positive number")
+    admission = raw.get("software_admission")
+    if admission is not None:
+        from m2m.quantize.placement import check_admission
+
+        check_admission(admission)
 
 
-def load_recipe(recipe: str | Path | Mapping[str, Any] | None = None, *,
-                drop_extensions: bool = False) -> Recipe:
+def load_recipe(recipe: str | Path | Mapping[str, Any] | None = None) -> Recipe:
     """Validate a recipe (a path, a mapping, or ``None`` for :data:`DEFAULT_RECIPE`)."""
     if recipe is None:
         raw: Mapping[str, Any] = DEFAULT_RECIPE
@@ -176,40 +230,25 @@ def load_recipe(recipe: str | Path | Mapping[str, Any] | None = None, *,
     else:
         raw = json.loads(Path(recipe).read_text())
     raw = copy.deepcopy(dict(raw))
-    source: dict[str, Any] = {"schema": raw.get("schema"), "sha256": _canonical_sha256(raw)}
-    if raw.get("schema") == SCHEMA:
-        native = _native(raw)
-    elif raw.get("schema") == MERLIN_SCHEMA:
-        native, extra = _from_merlin(raw, drop_extensions=drop_extensions)
-        source.update(extra)
-    else:
-        raise RecipeError(f"schema: expected {SCHEMA!r} or {MERLIN_SCHEMA!r}, got {raw.get('schema')!r}")
-    families = list(native.get("families", ["contraction"]))
-    if "contraction" not in families or set(families) - set(_FAMILIES) or len(set(families)) != len(families):
-        raise RecipeError(f"families: 'contraction' plus optionally 'activation_contraction', got {families}")
-    bias = native.get("bias", "float")
-    if bias not in _BIASES:
-        raise RecipeError(f"bias: one of {_BIASES}")
-    select = native.get("select") or {}
-    include = tuple(select.get("include", ("*",)))
-    exclude = tuple(select.get("exclude", ()))
-    calibration = native.get("calibration") or {}
-    samples = calibration.get("samples", DEFAULT_RECIPE["calibration"]["samples"])
-    epsilon = calibration.get("observer_epsilon", DEFAULT_RECIPE["calibration"]["observer_epsilon"])
-    if type(samples) is not int or samples < 1:
-        raise RecipeError("calibration.samples: a positive integer")
-    if not isinstance(epsilon, (int, float)) or epsilon <= 0:
-        raise RecipeError("calibration.observer_epsilon: a positive number")
-    return Recipe(
-        activation=_tensor_spec(native.get("activation"), role="activation"),
-        weight=_tensor_spec(native.get("weight"), role="weight"),
-        families=tuple(f for f in _FAMILIES if f in families),
-        bias=bias, include=include, exclude=exclude,
-        calibration_samples=samples, observer_epsilon=float(epsilon), source=source,
-    )
+    _validate(raw)
+    return Recipe(body=raw)
 
 
 # ---- TorchAO PT2E specs -------------------------------------------------------------------
+
+
+def recipe_operators() -> dict[str, tuple[Any, ...]]:
+    """ATen spellings of each recipe family."""
+    import torch
+
+    aten = torch.ops.aten
+    return {
+        CONTRACTION: (aten.conv2d.default, aten.linear.default, aten.matmul.default, aten.mm.default,
+                      aten.bmm.default),
+        ACTIVATION_CONTRACTION: (aten.matmul.default, aten.mm.default, aten.bmm.default),
+        OPERAND_SUM: (aten.add.Tensor, aten.add_.Tensor),
+        WINDOW_MEAN: (aten.adaptive_avg_pool2d.default, aten.avg_pool2d.default, aten.mean.dim),
+    }
 
 
 _GROUPED: list[Any] = []
@@ -248,7 +287,7 @@ def grouped_channel_observer() -> Any:
     return GroupedChannelObserver
 
 
-def quantization_spec(tensor: Mapping[str, Any], *, is_weight: bool, eps: float) -> Any:
+def quantization_spec(tensor: Mapping[str, Any], *, is_weight: bool, eps: float, channel_axis: int = 0) -> Any:
     """One TorchAO ``QuantizationSpec`` from one validated recipe tensor spec."""
     import torch
     from torchao.quantization.pt2e import HistogramObserver, MinMaxObserver, PerChannelMinMaxObserver
@@ -257,10 +296,12 @@ def quantization_spec(tensor: Mapping[str, Any], *, is_weight: bool, eps: float)
     arguments: dict[str, Any] = {"eps": eps}
     if tensor["granularity"] == "tensor":
         qscheme, axis = torch.per_tensor_symmetric, None
-        observer = {"minmax": MinMaxObserver, "histogram": HistogramObserver}[tensor["observer"]]
+        name = tensor.get("observer") or ("minmax" if is_weight else "histogram")
+        observer = {"minmax": MinMaxObserver, "histogram": HistogramObserver}[name]
     else:
-        qscheme, axis = torch.per_channel_symmetric, 0
+        qscheme, axis = torch.per_channel_symmetric, channel_axis
         observer = PerChannelMinMaxObserver
+        # PT2E forwards ch_axis only to observers named "PerChannel": bind it in the constructor too.
         arguments["ch_axis"] = axis
         if tensor.get("channels_per_scale") is not None:
             observer = grouped_channel_observer()
@@ -268,6 +309,48 @@ def quantization_spec(tensor: Mapping[str, Any], *, is_weight: bool, eps: float)
     return QuantizationSpec(dtype=torch.int8, observer_or_fake_quant_ctr=observer.with_args(**arguments),
                             quant_min=tensor["quant_min"], quant_max=tensor["quant_max"],
                             qscheme=qscheme, ch_axis=axis)
+
+
+class RepeatedObservationSkip:
+    """Skip a min/max observer's call when its input is the exact tensor it observed last.
+
+    A stored weight reaches its observer as the same parameter on every calibration sample,
+    and min/max observers keep only a running min and max, so a second observation of the
+    same tensor leaves both bit-identical. The skip requires the same live tensor object
+    with the same version counter, storage, shape, strides and dtype.
+    """
+
+    def __init__(self, prepared: Any) -> None:
+        from torchao.quantization.pt2e import MinMaxObserver, PerChannelMinMaxObserver
+
+        known = (MinMaxObserver, PerChannelMinMaxObserver, grouped_channel_observer())
+        self._modules = [module for module in prepared.modules() if type(module) in known]
+
+    @staticmethod
+    def _key(x: Any) -> tuple:
+        return (x._version, x.data_ptr(), tuple(x.shape), x.stride(), x.dtype, x.device)
+
+    def __enter__(self) -> RepeatedObservationSkip:
+        import weakref
+
+        for module in self._modules:
+            observe = type(module).forward.__get__(module)
+            last: list[Any] = [None]
+
+            def forward(x: Any, _observe: Any = observe, _last: list[Any] = last) -> Any:
+                seen = _last[0]
+                if seen is not None and seen[0]() is x and seen[1] == self._key(x):
+                    return x
+                result = _observe(x)
+                _last[0] = (weakref.ref(x), self._key(x))
+                return result
+
+            module.forward = forward
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        for module in self._modules:
+            module.__dict__.pop("forward", None)
 
 
 def bias_onto_accumulator_grid(graph_module: Any) -> dict[str, Any]:
@@ -342,8 +425,6 @@ def spell_attention(graph_module: Any) -> list[dict[str, Any]]:
     operands are computed in f32. Dropout, the causal flag and grouped-query broadcast stay
     fused and are reported. Returns ``{"node", "status", "why"}`` per call.
     """
-    import math
-
     import torch
     from torch._guards import detect_fake_mode
 
@@ -410,10 +491,12 @@ def spell_attention(graph_module: Any) -> list[dict[str, Any]]:
         node.replace_all_uses_with(result)
         graph.erase_node(node)
         rows.append({"node": node.name, "status": "spelled", "why": ""})
-    if rows:
+    if any(row["status"] == "spelled" for row in rows):
+        graph.lint()
         graph_module.recompile()
     return rows
 
 
-__all__ = ["DEFAULT_RECIPE", "Recipe", "RecipeError", "SCHEMA", "bias_onto_accumulator_grid",
-           "load_recipe", "quantization_spec", "spell_attention"]
+__all__ = ["DEFAULT_RECIPE", "FAMILIES", "Recipe", "RecipeError", "SCHEMA", "bias_onto_accumulator_grid",
+           "digest", "grouped_channel_observer", "load_recipe", "quantization_spec", "recipe_operators",
+           "spell_attention"]
