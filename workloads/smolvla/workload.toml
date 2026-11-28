@@ -1,13 +1,22 @@
 schema = "m2m.workload.v1"
 name = "smolvla"
-description = "LeRobot SmolVLA flow-matching policy, seeded random weights, reduced depth"
+description = "LeRobot SmolVLA flow-matching policy session (prefix, flow step, action), pinned checkpoint"
 entry = "model:build"
 requires = ["lerobot[smolvla]==0.5.1", "torchao==0.15.0"]
 seed = 0
 
+[environment]
+cpu_capability = "default"
+
 [params]
-programs = ["denoise_step"]  # or ["prefix_encode", "flow_denoise", "action_decode"]
-vlm_layers = 2       # SmolVLM2 text layers kept (the expert follows the VLM)
-expert_layers = 2
-vision_layers = 2    # SigLIP encoder layers kept (12 in SmolVLM2-500M)
-image_size = 512     # matches the vision tower's position embeddings
+programs = ["prefix_encode", "flow_denoise", "action_decode"]
+weights = "pretrained"          # "pretrained" (checkpoint below, offline from HF_HOME) or "random"
+observation = ""                # .npz observation and flow noise; "" = a seeded random observation
+image_size = 512                # seeded random observation and random weights
+vlm_layers = 16                 # random weights only: SmolVLM2 text layers kept
+expert_layers = 0               # random weights only: 0 = the expert follows the VLM depth
+vision_layers = 12              # random weights only: SigLIP encoder layers kept
+
+[params.checkpoint]
+id = "lerobot/smolvla_base"
+revision = "c83c3163b8ca9b7e67c509fffd9121e66cb96205"

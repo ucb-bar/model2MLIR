@@ -1,51 +1,45 @@
-"""TinyLlama-1.1B architecture with seeded random weights.
+"""TinyLlama-1.1B-Chat as a fixed-capacity KV-cache session: ``prefill`` then ``decode``.
 
-Programs (``params.programs``):
-
-``forward``  token ids ``[1, seq_len]`` -> logits ``[1, seq_len, vocab]``, no cache.
 ``prefill``  token ids ``[1, prefill_tokens]`` -> last logits ``[1, vocab]``, KV cache
              ``[2, layers, 1, kv_heads, capacity, head_dim]`` and per-layer positions ``[layers]``.
 ``decode``   one token ``[1, 1]``, KV cache, positions -> next logits, KV cache, positions.
 
-``capacity = prefill_tokens + decode_tokens``. ``mlp_widths`` optionally pads each layer's
-gated MLP to a wider intermediate width with zero channels (zero gate and up rows, zero
-down columns), which leaves every output unchanged and only changes contraction shapes. The caches are explicit tensors: each
-program returns its updated state instead of mutating a module buffer, and the
-updates are a padded prefill and a masked select, so the captured programs keep
-static shapes.
+``capacity = prefill_tokens + decode_tokens``. The caches are explicit tensors: each
+program returns its updated state instead of mutating a module buffer, and the updates
+are a padded prefill and a masked select, so both programs keep static shapes.
+
+Weights are the pinned checkpoint (``weights = "pretrained"``, read offline from
+``HF_HOME``) or seeded random values of the same architecture (``"random"``). The session's
+tokens are a seeded random stream: the first ``prefill_tokens`` are the prefill input and
+the next one the decode input (teacher forced). Calibration reads ``calibration_tokens``
+(``[segments, tokens]`` ``input_ids``), or a seeded random corpus: prefill sees each
+segment's prefix, decode the float recurrence over each segment's continuation.
+``conditioning`` applies the float-equivalent range transforms of
+:mod:`m2m.quantize.outlier_split` and :mod:`m2m.quantize.smoothing` before capture.
 """
 
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterator
+from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
-from transformers import LlamaConfig, LlamaForCausalLM
+from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 from transformers.cache_utils import Cache, StaticLayer
 
 from m2m.workload import Program
 
-
-class LogitsOnly(nn.Module):
-    """A causal LM as a tensor -> tensor function: token ids to next-token logits."""
-
-    def __init__(self, lm: nn.Module) -> None:
-        super().__init__()
-        self.lm = lm
-
-    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
-        return self.lm(input_ids=input_ids, use_cache=False).logits
+_INITIALIZE = StaticLayer.lazy_initialization
+_INITIALIZE_TAKES_VALUES = "value_states" in inspect.signature(_INITIALIZE).parameters
 
 
 def _geometry(lm: nn.Module) -> tuple[int, int, int]:
     config = lm.config
     head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
     return int(config.num_hidden_layers), int(config.num_key_value_heads), int(head_dim)
-
-
-_INITIALIZE = StaticLayer.lazy_initialization
-_INITIALIZE_TAKES_VALUES = "value_states" in inspect.signature(_INITIALIZE).parameters
 
 
 class _ExplicitLayer(StaticLayer):
@@ -99,9 +93,11 @@ class _CacheStage(nn.Module):
     def _run(self, input_ids: torch.Tensor, positions: torch.Tensor):
         saved = [(layer.keys, layer.values, layer.cumulative_length) for layer in self._cache.layers]
         visible = torch.arange(self.capacity).unsqueeze(0) <= positions.unsqueeze(1)
-        mask = torch.where(visible, torch.zeros(()), torch.full((), torch.finfo(torch.float32).min))
-        output = self.lm(input_ids=input_ids, attention_mask=mask[None, None], cache_position=positions,
-                         position_ids=positions.unsqueeze(0), past_key_values=self._cache, use_cache=True)
+        mask = torch.where(visible, torch.zeros((), dtype=torch.float32),
+                           torch.full((), torch.finfo(torch.float32).min, dtype=torch.float32))
+        output = self.lm(input_ids=input_ids, attention_mask=mask.unsqueeze(0).unsqueeze(0),
+                         cache_position=positions, position_ids=positions.unsqueeze(0),
+                         past_key_values=self._cache, use_cache=True)
         cache = torch.stack((torch.stack([layer.keys for layer in self._cache.layers]),
                              torch.stack([layer.values for layer in self._cache.layers])))
         lengths = torch.cat([layer.cumulative_length.reshape(1) for layer in self._cache.layers])
@@ -130,72 +126,98 @@ class Decode(_CacheStage):
         return self._run(input_ids, torch.arange(input_ids.shape[1]) + position[0:1])
 
 
-def _pad_linear(linear: nn.Linear, *, out_features: int | None = None, in_features: int | None = None) -> nn.Linear:
-    """``linear`` with zero rows/columns appended; the original outputs are unchanged."""
-    out_features = out_features or linear.out_features
-    in_features = in_features or linear.in_features
-    padded = nn.Linear(in_features, out_features, bias=linear.bias is not None)
-    with torch.no_grad():
-        padded.weight.zero_()
-        padded.weight[:linear.out_features, :linear.in_features] = linear.weight
-        if linear.bias is not None:
-            padded.bias.zero_()
-            padded.bias[:linear.out_features] = linear.bias
-    return padded
+def _language_model(params: dict, seed: int) -> nn.Module:
+    layers = int(params["num_hidden_layers"])
+    if params["weights"] == "pretrained":
+        checkpoint = params["checkpoint"]
+        lm = AutoModelForCausalLM.from_pretrained(
+            checkpoint["id"], revision=checkpoint["revision"], local_files_only=True, dtype=torch.float32,
+            use_cache=False, tie_word_embeddings=False, num_hidden_layers=layers)
+    elif params["weights"] == "random":
+        torch.manual_seed(seed)
+        lm = LlamaForCausalLM(LlamaConfig(**params["config"], num_hidden_layers=layers, use_cache=False))
+    else:
+        raise ValueError(f"weights must be 'pretrained' or 'random', got {params['weights']!r}")
+    lm = lm.to(torch.float32).eval()
+    # An untied output projection owns its own weight (no tied-parameter swap during export).
+    lm.lm_head.weight = nn.Parameter(lm.lm_head.weight.detach().clone())
+    return lm
 
 
-def _pad_mlp_widths(lm: nn.Module, widths: list[int]) -> None:
-    """Pad each layer's gated MLP intermediate width with zero channels."""
-    layers = lm.model.layers
-    if len(widths) != len(layers):
-        raise ValueError(f"mlp_widths has {len(widths)} entries for {len(layers)} layers")
-    for layer, width in zip(layers, widths):
-        mlp = layer.mlp
-        if width < mlp.gate_proj.out_features:
-            raise ValueError(f"mlp width {width} is narrower than {mlp.gate_proj.out_features}")
-        mlp.gate_proj = _pad_linear(mlp.gate_proj, out_features=width)
-        mlp.up_proj = _pad_linear(mlp.up_proj, out_features=width)
-        mlp.down_proj = _pad_linear(mlp.down_proj, in_features=width)
+def _corpus(params: dict, vocab: int, seed: int) -> torch.Tensor:
+    """The ``[segments, prefill_tokens + decode_tokens]`` calibration token corpus."""
+    span = int(params["prefill_tokens"]) + int(params["decode_tokens"])
+    if params["calibration_tokens"]:
+        with np.load(params["calibration_tokens"]) as data:
+            tokens = np.asarray(data["input_ids"])
+        if tokens.ndim != 2 or tokens.shape[1] < span or tokens.min() < 0 or tokens.max() >= vocab:
+            raise ValueError(f"calibration tokens must be [segments, >= {span}] ids below {vocab}")
+        return torch.from_numpy(np.ascontiguousarray(tokens[:, :span], dtype=np.int64))
+    generator = torch.Generator().manual_seed(seed + 1)
+    return torch.randint(0, vocab, (int(params["calibration_segments"]), span), generator=generator)
 
 
-def _tokens(vocab: int, length: int, seed: int) -> torch.Tensor:
-    return torch.randint(0, vocab, (1, length), generator=torch.Generator().manual_seed(seed))
+def _condition(lm: nn.Module, statistics: torch.Tensor, conditioning: dict) -> dict[str, Any]:
+    """Float-equivalent range transforms, in order: outlier split, smoothing, width padding."""
+    from m2m.quantize.outlier_split import pad_gated_widths, split_outlier_channels
+    from m2m.quantize.smoothing import smooth_decoder
+
+    record: dict[str, Any] = {}
+    if conditioning["split_ratio"]:
+        def observe() -> None:
+            for row in statistics:
+                lm(input_ids=row.reshape(1, -1), use_cache=False)
+
+        record["split"] = split_outlier_channels(lm, observe, ratio=float(conditioning["split_ratio"]))
+    if conditioning["smooth_groups"]:
+        record["smooth"] = smooth_decoder(lm, statistics, alpha=float(conditioning["smooth_alpha"]),
+                                          groups=tuple(conditioning["smooth_groups"]))
+    if conditioning["width_buckets"]:
+        record["pad"] = pad_gated_widths(lm, buckets=int(conditioning["width_buckets"]),
+                                         align=int(conditioning["width_align"]))
+    return record
 
 
 def build(params: dict, *, seed: int) -> list[Program]:
-    config = LlamaConfig(**params["config"], num_hidden_layers=int(params["num_hidden_layers"]),
-                         use_cache=False)
-    torch.manual_seed(seed)
-    lm = LlamaForCausalLM(config).to(torch.float32).eval()
-    if params["mlp_widths"]:
-        _pad_mlp_widths(lm, [int(w) for w in params["mlp_widths"]])
-    vocab, prefill_tokens = config.vocab_size, int(params["prefill_tokens"])
-    capacity = prefill_tokens + int(params["decode_tokens"])
-    unknown = set(params["programs"]) - {"forward", "prefill", "decode"}
-    if unknown or not params["programs"]:
-        raise ValueError(f"programs must be chosen from forward, prefill, decode; got {params['programs']}")
-    programs = []
-    if "forward" in params["programs"]:
-        length = int(params["seq_len"])
-        programs.append(Program("forward", LogitsOnly(lm).eval(), (_tokens(vocab, length, seed + 1),),
-                                calibration=lambda i: (_tokens(vocab, length, seed + 2 + i),)))
+    unknown = set(params["programs"]) - {"prefill", "decode"}
+    if unknown or not params["programs"] or params["programs"][0] != "prefill":
+        raise ValueError(f"programs are ['prefill'] or ['prefill', 'decode'], got {params['programs']}")
+    lm = _language_model(params, seed)
+    prefill_tokens, decode_tokens = int(params["prefill_tokens"]), int(params["decode_tokens"])
+    capacity = prefill_tokens + decode_tokens
+    corpus = _corpus(params, int(lm.config.vocab_size), seed)
+    with torch.no_grad():
+        statistics = corpus[:int(params["conditioning"]["statistics_segments"]), :prefill_tokens]
+        _condition(lm, statistics, params["conditioning"])
+    stream = torch.randint(0, int(lm.config.vocab_size), (capacity,),
+                           generator=torch.Generator().manual_seed(seed)).reshape(1, capacity)
     prefill, decode = Prefill(lm, capacity).eval(), Decode(lm, capacity).eval()
 
-    def prefill_inputs(sample_seed: int) -> tuple[torch.Tensor]:
-        return (_tokens(vocab, prefill_tokens, sample_seed),)
+    def prefill_calibration() -> Iterator[tuple[torch.Tensor]]:
+        for row in corpus:
+            yield (row[:prefill_tokens].reshape(1, -1).clone(),)
 
-    def decode_inputs(sample_seed: int) -> tuple[torch.Tensor, ...]:
-        with torch.no_grad():
-            logits, cache, position = prefill(*prefill_inputs(sample_seed))
-        return logits.argmax(-1, keepdim=True), cache, position
+    def decode_calibration() -> Iterator[tuple[torch.Tensor, ...]]:
+        # The float recurrence over each segment's own continuation (teacher forced).
+        stride = int(params["calibration_decode_stride"])
+        last = ((decode_tokens - 1) // stride) * stride
+        for row in corpus:
+            with torch.no_grad():
+                _logits, cache, position = prefill(row[:prefill_tokens].reshape(1, -1))
+            for step in range(last + 1):
+                token = row[prefill_tokens + step].reshape(1, 1).clone()
+                if step % stride == 0:
+                    yield (token, cache, position)
+                if step < last:
+                    with torch.no_grad():
+                        _logits, cache, position = decode(token, cache, position)
 
-    if "prefill" in params["programs"]:
-        programs.append(Program("prefill", prefill, prefill_inputs(seed + 1),
-                                calibration=lambda i: prefill_inputs(seed + 2 + i)))
+    prefill_input = stream[:, :prefill_tokens]
+    programs = [Program("prefill", prefill, (prefill_input,), calibration=prefill_calibration)]
     if "decode" in params["programs"]:
-        if "prefill" not in params["programs"]:
-            raise ValueError("decode needs prefill: its cache comes from the prefill program")
-        programs.append(Program("decode", decode, decode_inputs(seed + 1),
-                                calibration=lambda i: decode_inputs(seed + 2 + i),
+        with torch.no_grad():
+            _logits, cache, position = prefill(prefill_input)
+        token = stream[:, prefill_tokens:prefill_tokens + 1].clone()
+        programs.append(Program("decode", decode, (token, cache, position), calibration=decode_calibration,
                                 bindings={1: ("prefill", 1), 2: ("prefill", 2)}))
     return programs

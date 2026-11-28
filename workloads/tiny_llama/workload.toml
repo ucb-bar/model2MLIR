@@ -1,19 +1,38 @@
 schema = "m2m.workload.v1"
 name = "tiny_llama"
-description = "TinyLlama-1.1B architecture, seeded random weights, reduced depth"
+description = "TinyLlama-1.1B-Chat KV-cache session (prefill + decode), pinned checkpoint, full depth"
 entry = "model:build"
-requires = ["transformers==5.3.0"]
+requires = ["transformers==5.19.0"]
 seed = 0
 
-[params]
-programs = ["forward"]   # or ["prefill", "decode"]: a fixed-capacity KV-cache session
-num_hidden_layers = 2
-seq_len = 8              # forward
-prefill_tokens = 32      # prefill; the cache holds prefill_tokens + decode_tokens
-decode_tokens = 32
-mlp_widths = []          # optional per-layer gated-MLP width, zero-padded (outputs unchanged)
+[environment]
+cpu_capability = "default"
 
-# TinyLlama/TinyLlama-1.1B-Chat-v1.0 config.json (num_hidden_layers is set above).
+[params]
+programs = ["prefill", "decode"]
+weights = "pretrained"          # "pretrained" (checkpoint below, offline from HF_HOME) or "random"
+num_hidden_layers = 22
+prefill_tokens = 32
+decode_tokens = 32              # the cache holds prefill_tokens + decode_tokens
+calibration_tokens = ""         # [segments, tokens] input_ids .npz; "" = a seeded random corpus
+calibration_segments = 128      # segments of the seeded random corpus
+calibration_decode_stride = 1   # decode calibrates on every stride-th step of each continuation
+
+[params.checkpoint]
+id = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+revision = "fe8a4ea1ffedaf415f4da2f062534de366a451e6"
+
+# Float-equivalent range transforms before quantization (0 or [] disables a step), with
+# statistics from the first statistics_segments calibration prefixes.
+[params.conditioning]
+split_ratio = 8.0               # split gated-MLP channels above ratio x the median channel
+smooth_alpha = 0.5
+smooth_groups = ["qkv", "gate_up", "o"]
+width_buckets = 2               # pad gated-MLP widths to this many shared widths
+width_align = 16
+statistics_segments = 32
+
+# The checkpoint's architecture, for weights = "random".
 [params.config]
 hidden_size = 2048
 intermediate_size = 5632
