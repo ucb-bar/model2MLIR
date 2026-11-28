@@ -28,8 +28,9 @@ For every program of the workload, `capture`:
 
 1. builds the seeded program from `workload.toml` and its `model.py`;
 2. for `int8`, applies the recipe with TorchAO PT2E (static int8 activations and
-   weights on every selected `conv2d`/`linear`), calibrates on the workload's
-   calibration samples, and rewrites each quantized contraction as an
+   weights on every selected `conv2d`/`linear`, and with the `activation_contraction`
+   family also attention's activation x activation matmuls), calibrates on the
+   workload's calibration samples, and rewrites each quantized contraction as an
    `i8 x i8 -> i32` integer contraction;
 3. records the golden outputs of exactly that program;
 4. exports, decomposes and imports it to MLIR, refusing opaque calls;
