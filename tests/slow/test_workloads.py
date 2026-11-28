@@ -1,8 +1,10 @@
-"""Capture of the release workloads (slow; needs each workload's requirements).
+"""Capture of the release workloads (slow; needs the workloads' requirements).
 
-    m2m env tiny_llama   # prints the environment's python
-    <python> -m pytest -m slow tests/slow -k tiny_llama
+    # one environment with all three workloads' requirements:
+    # torchvision==0.25.0, transformers==5.3.0, lerobot[smolvla]==0.5.1, torchao==0.15.0
+    python -m pytest -m slow tests/slow
 
+Each workload is captured in fp32 and int8, and its session too when it has one.
 smolvla also needs the SmolVLM2-500M configuration and processor under HF_HOME.
 """
 
@@ -26,12 +28,13 @@ SESSIONS = {"resnet50_v1_5": [], "tiny_llama": ['programs=["prefill","decode"]']
             "smolvla": ['programs=["prefix_encode","flow_denoise","action_decode"]']}
 
 
-@pytest.mark.parametrize("session", [False, True], ids=["default", "session"])
-@pytest.mark.parametrize("fmt", ["fp32", "int8"])
-@pytest.mark.parametrize("workload", sorted(REQUIRES))
+CASES = [(workload, fmt, session) for workload in sorted(REQUIRES) for fmt in ("fp32", "int8")
+         for session in ([False, True] if SESSIONS[workload] else [False])]
+
+
+@pytest.mark.parametrize("workload,fmt,session", CASES,
+                         ids=[f"{w}-{f}-{'session' if s else 'default'}" for w, f, s in CASES])
 def test_release_workload_captures_cleanly(workload, fmt, session, tmp_path):
-    if session and not SESSIONS[workload]:
-        pytest.skip(f"{workload} has a single program")
     if importlib.util.find_spec(REQUIRES[workload]) is None:
         pytest.skip(f"{workload} needs {REQUIRES[workload]}")
     if fmt == "int8":
