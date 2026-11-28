@@ -89,8 +89,7 @@ def _quantizer(recipe: Recipe) -> Any:
             return graph_module
 
         def validate(self, graph_module: Any) -> None:
-            if not self.annotated:
-                raise RecipeError("the recipe selects no conv2d/linear contraction in this program")
+            del graph_module  # a program without selected contractions stays in float
 
     return RecipeQuantizer()
 

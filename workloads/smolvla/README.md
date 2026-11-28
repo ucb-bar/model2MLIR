@@ -2,8 +2,14 @@
 
 LeRobot 0.5.1 `VLAFlowMatching` with weights drawn from `seed`, reduced to `vlm_layers`
 text layers, `expert_layers` action-expert layers and `vision_layers` SigLIP layers.
-One program, `denoise_step`, encodes the prefix (image, language tokens, state) and
-computes one flow-matching velocity for the noisy action chunk.
+Programs, chosen with `programs`:
+
+- `denoise_step` (default): prefix encoding (image, language tokens, state) and one
+  flow-matching velocity for the noisy action chunk.
+- `prefix_encode` + `flow_denoise` + `action_decode`: the session. `prefix_encode`
+  returns the prefix pad mask and KV cache; `flow_denoise` is one Euler step over
+  them (run `num_steps` times, its flow state and timestep bound to its own
+  results); `action_decode` returns the action chunk of the final flow state.
 
 LeRobot 0.5.1 imports `diffusers`, which needs `torchao==0.15.0`. Building the model
 reads the `HuggingFaceTB/SmolVLM2-500M-Video-Instruct` configuration and processor

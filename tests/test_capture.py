@@ -13,6 +13,7 @@ from m2m.capture import CaptureError, capture
 from m2m.cli import main
 from m2m.inspect import inspect_bundle
 from m2m.ir.text import parse_module
+from m2m.workload import load_workload
 
 TINY = Path(__file__).parent / "fixtures" / "workloads" / "tiny_mix"
 
@@ -111,3 +112,43 @@ def test_cli_capture_and_inspect(tmp_path, capsys):
     assert printed[-1].endswith("REPORT.md")
     manifest = json.loads((tmp_path / "b" / "bundle.json").read_text())
     assert manifest["workload"]["params"]["channels"] == 4
+
+
+SESSION = Path(__file__).parent / "fixtures" / "workloads" / "tiny_session"
+
+
+@pytest.mark.parametrize("fmt", ["fp32", "int8"])
+def test_session_bindings_hold_producer_outputs(fmt, tmp_path):
+    pytest.importorskip("torchao")
+    bundle = capture(SESSION, format=fmt, out=tmp_path / fmt)
+    manifest = validate_bundle(bundle)
+    assert [p["name"] for p in manifest["programs"]] == ["encode", "step", "head"]
+    assert {(b["from"]["program"], b["from"]["result"], b["to"]["program"], b["to"]["input"])
+            for b in manifest["bindings"]} == {("encode", 0, "step", 0), ("step", 0, "step", 1),
+                                               ("step", 0, "head", 0)}
+    programs = {p["name"]: p for p in manifest["programs"]}
+
+    def stored(program, file, key):
+        with np.load(bundle / programs[program]["dir"] / file) as data:
+            return data[key]
+
+    step_inputs = [row["key"] for row in programs["step"]["arguments"] if row["kind"] == "input"]
+    head_input = [row["key"] for row in programs["head"]["arguments"] if row["kind"] == "input"][0]
+    np.testing.assert_array_equal(stored("step", "inputs.npz", step_inputs[0]), stored("encode", "outputs.npz", "out0"))
+    np.testing.assert_array_equal(stored("head", "inputs.npz", head_input), stored("step", "outputs.npz", "out0"))
+    if fmt == "int8":
+        assert programs["head"]["quantization"]["annotated"] == {}
+        assert "quantize_goldens.npz" not in programs["head"]["files"]
+        assert programs["step"]["census"]["integer_contractions"] == 1
+
+
+def test_binding_to_a_later_program_is_refused(tmp_path):
+    (tmp_path / "workload.toml").write_text(
+        'schema = "m2m.workload.v1"\nname = "bad"\nentry = "model:build"\n[params]\n')
+    (tmp_path / "model.py").write_text(
+        "import torch\nfrom m2m.workload import Program\n"
+        "def build(params, *, seed):\n"
+        "    return [Program('a', torch.nn.Identity(), (torch.ones(1),), bindings={0: ('b', 0)}),\n"
+        "            Program('b', torch.nn.Identity(), (torch.ones(1),))]\n")
+    with pytest.raises(ValueError, match="not this or an earlier program"):
+        load_workload(tmp_path).build()

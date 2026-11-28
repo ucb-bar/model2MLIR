@@ -6,6 +6,7 @@ requires = ["lerobot[smolvla]==0.5.1", "torchao==0.15.0"]
 seed = 0
 
 [params]
+programs = ["denoise_step"]  # or ["prefix_encode", "flow_denoise", "action_decode"]
 vlm_layers = 2       # SmolVLM2 text layers kept (the expert follows the VLM)
 expert_layers = 2
 vision_layers = 2    # SigLIP encoder layers kept (12 in SmolVLM2-500M)

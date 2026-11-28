@@ -191,6 +191,10 @@ def _report(bundle: dict[str, Any], programs: dict[str, Any]) -> str:
             f"(commit `{bundle['m2m'].get('git_commit')}`)",
             f"- seed {workload['seed']}, params `{json.dumps(workload['params'], sort_keys=True)}`",
             "- environment " + ", ".join(f"{k} {v}" for k, v in bundle["environment"].items()), ""]
+    if bundle.get("bindings"):
+        out += ["## Bindings", "", _table([(f"{b['from']['program']} result {b['from']['result']}",
+                                           f"{b['to']['program']} input {b['to']['input']}")
+                                          for b in bundle["bindings"]], ("from", "to")), ""]
     if quantization:
         out += ["## Quantization", "",
                 f"- recipe `{quantization['recipe']['schema']}` sha256 `{quantization['recipe']['sha256'][:16]}`"
@@ -203,7 +207,9 @@ def _report(bundle: dict[str, Any], programs: dict[str, Any]) -> str:
                 f"{c['integer_contractions']} integer and {c['float_contractions']} float contractions, "
                 f"{c['quantize_ops']} quantize ops, opaque calls {c['opaque_calls'] or 'none'}, "
                 f"provenance on {c['prov_coverage']:.0%} of top-level ops.", ""]
-        if q := entry.get("quantization"):
+        if (q := entry.get("quantization")) and not q["annotated"]:
+            out += ["Quantization: the recipe selects no contraction here; the program is left in float.", ""]
+        elif q:
             out += [f"Quantization: annotated {q['annotated']}, integerized {q['integerized']}, "
                     f"integer reference `{q['integer_reference']['status']}`, "
                     f"agreement vs fp32 {json.dumps(q['agreement'])}.", ""]

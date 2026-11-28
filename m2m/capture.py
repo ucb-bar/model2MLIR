@@ -90,7 +90,7 @@ def _quantize_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.nda
     return _outputs(outputs), recorded
 
 
-def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray]]:
+def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray] | None]:
     from m2m.quantize.integer_reference import run_pt2e_integer_reference
     from m2m.quantize.integerize import integerize_pt2e
     from m2m.quantize.pt2e import drop_unused_graph_state, quantize
@@ -100,6 +100,8 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
         calibration = (program.calibration(i) for i in range(recipe.calibration_samples))
     quantized, stats = quantize(program.module, program.inputs, recipe, calibration=calibration)
     contractions = sum(stats["annotated"].values())
+    if not contractions:  # nothing the recipe selects: the program stays in float
+        return None, {**stats, "integerized": 0}, [], None
     reference = run_pt2e_integer_reference(quantized, program.inputs, expected_contractions=contractions)
     integer, receipt = integerize_pt2e(quantized, program.inputs)
     if receipt["refusals"]:
@@ -119,6 +121,21 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
         raise CaptureError(f"{program.name}: integerized outputs differ from the integer reference")
     record["quantize_goldens"] = len(quantize_goldens)
     return integer, record, golden, quantize_goldens
+
+
+def _bind_inputs(program: Any, goldens: dict[str, list[np.ndarray]]) -> None:
+    """Replace each input bound to an earlier program by that program's captured output."""
+    inputs = list(program.inputs)
+    for index, (source, result) in sorted(program.bindings.items()):
+        if source == program.name:
+            continue  # recurrent state: the program's own example input is the initial value
+        value = torch.from_numpy(np.array(goldens[source][result]))
+        expected = inputs[index]
+        if value.dtype != expected.dtype or value.shape != expected.shape:
+            raise CaptureError(f"{program.name}: input {index} is {expected.dtype}{list(expected.shape)}, "
+                               f"bound to {source} result {result} {value.dtype}{list(value.shape)}")
+        inputs[index] = value
+    program.inputs = tuple(inputs)
 
 
 def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
@@ -148,15 +165,19 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    programs = []
+    programs, bindings, goldens = [], [], {}
     for program in workload.build(seed=seed):
+        _bind_inputs(program, goldens)
+        bindings += [{"from": {"program": source, "result": result}, "to": {"program": program.name, "input": index}}
+                     for index, (source, result) in sorted(program.bindings.items())]
         with torch.no_grad():
             float_outputs = _outputs(program.module(*program.inputs))
         module, record, golden, reference, quantize_goldens = program.module, None, float_outputs, None, None
         if loaded_recipe is not None:
-            module, record, golden, quantize_goldens = _quantize(program, loaded_recipe)
-            reference = float_outputs
-            record["agreement"] = _agreement(golden, float_outputs)
+            quantized, record, quantized_golden, quantize_goldens = _quantize(program, loaded_recipe)
+            if quantized is not None:
+                module, golden, reference = quantized, quantized_golden, float_outputs
+                record["agreement"] = _agreement(golden, float_outputs)
         result = convert(module, program.inputs, conv_lowering=conv_lowering)
         if result.opaque_calls and not allow_opaque:
             raise CaptureError(f"{program.name}: ops left as opaque calls: {result.opaque_calls}")
@@ -167,6 +188,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         entry = write_program(staging / "programs" / program.name, mlir_text=result.mlir_text,
                               arguments=result.arguments, outputs=golden, reference_fp32=reference,
                               quantize_goldens=quantize_goldens)
+        goldens[program.name] = golden
         programs.append({"name": program.name, "dir": f"programs/{program.name}", **entry,
                          "aten_ops": result.aten_ops,
                          "census": {k: v for k, v in program_census.items()
@@ -189,7 +211,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         "ir": {"level": "linalg-on-tensors", "form": "generic",
                "quant_dialect": "quant_ext (m2m.ir.quant)" if loaded_recipe else None},
         "programs": programs,
-        "bindings": [],
+        "bindings": bindings,
     })
     validate_bundle(staging, allow_opaque=allow_opaque)
     staging.rename(out)

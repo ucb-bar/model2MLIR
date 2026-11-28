@@ -29,12 +29,19 @@ REPOSITORY_WORKLOADS = Path(__file__).resolve().parent.parent / "workloads"
 
 @dataclass
 class Program:
-    """One program of a workload: a module, its example inputs and calibration samples."""
+    """One program of a workload: a module, its example inputs and calibration samples.
+
+    ``bindings`` maps an input position to the ``(program, result index)`` that supplies it
+    when the programs run in sequence. An input bound to an earlier program is replaced by
+    that program's captured output; a binding to the program itself (recurrent state) is
+    recorded only.
+    """
 
     name: str
     module: Any
     inputs: tuple[Any, ...]
     calibration: Callable[[int], tuple[Any, ...]] | None = None  # sample index -> inputs
+    bindings: dict[int, tuple[str, int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -60,6 +67,11 @@ class Workload:
         names = [p.name for p in programs]
         if not programs or len(set(names)) != len(names):
             raise ValueError(f"workload {self.name} must build uniquely named programs, got {names}")
+        for position, program in enumerate(programs):
+            for index, (source, _result) in program.bindings.items():
+                if source not in names[:position + 1] or not 0 <= index < len(program.inputs):
+                    raise ValueError(f"{program.name}: input {index} is bound to {source!r}, "
+                                     "which is not this or an earlier program")
         return programs
 
 

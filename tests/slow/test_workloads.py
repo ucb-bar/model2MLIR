@@ -22,14 +22,22 @@ pytestmark = pytest.mark.slow
 REQUIRES = {"resnet50_v1_5": "torchvision", "tiny_llama": "transformers", "smolvla": "lerobot"}
 
 
+SESSIONS = {"resnet50_v1_5": [], "tiny_llama": ['programs=["prefill","decode"]'],
+            "smolvla": ['programs=["prefix_encode","flow_denoise","action_decode"]']}
+
+
+@pytest.mark.parametrize("session", [False, True], ids=["default", "session"])
 @pytest.mark.parametrize("fmt", ["fp32", "int8"])
 @pytest.mark.parametrize("workload", sorted(REQUIRES))
-def test_release_workload_captures_cleanly(workload, fmt, tmp_path):
+def test_release_workload_captures_cleanly(workload, fmt, session, tmp_path):
+    if session and not SESSIONS[workload]:
+        pytest.skip(f"{workload} has a single program")
     if importlib.util.find_spec(REQUIRES[workload]) is None:
         pytest.skip(f"{workload} needs {REQUIRES[workload]}")
     if fmt == "int8":
         pytest.importorskip("torchao")
-    bundle = capture(workload, format=fmt, out=tmp_path / "bundle")
+    bundle = capture(workload, format=fmt, out=tmp_path / "bundle",
+                     overrides=SESSIONS[workload] if session else [])
     manifest = validate_bundle(bundle)
     inspection = json.loads((inspect_bundle(bundle) / "inspect.json").read_text())
     for program in manifest["programs"]:
@@ -37,10 +45,10 @@ def test_release_workload_captures_cleanly(workload, fmt, tmp_path):
         assert census["opaque_calls"] == {} and census["prov_coverage"] == 1.0
         assert set(census["dialects"]) <= {"arith", "func", "linalg", "math", "scf", "tensor", "cf",
                                            "quant_ext"}
-        if fmt == "int8":
+        if fmt == "int8" and program["quantization"]["annotated"]:
             record = program["quantization"]
             assert record["integer_reference"]["status"] == "match"
             assert census["integer_contractions"] == record["integerized"] == sum(record["annotated"].values())
             assert census["quantize_ops"] > 0
-        else:
+        elif fmt == "fp32":
             assert census["integer_contractions"] == 0 and "quant_ext" not in census["dialects"]
