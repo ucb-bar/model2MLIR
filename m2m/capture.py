@@ -93,7 +93,7 @@ def _quantize_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.nda
 def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray]]:
     from m2m.quantize.integer_reference import run_pt2e_integer_reference
     from m2m.quantize.integerize import integerize_pt2e
-    from m2m.quantize.pt2e import quantize
+    from m2m.quantize.pt2e import drop_unused_graph_state, quantize
 
     calibration = None
     if program.calibration is not None:
@@ -104,6 +104,11 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     integer, receipt = integerize_pt2e(quantized, program.inputs)
     if receipt["refusals"]:
         raise CaptureError(f"{program.name}: contractions left in float: {receipt['refusals'][:3]}")
+    # The rewrite reads frozen weights and scales directly; their dequantize zero points
+    # and any other state no node reads anymore must not become function arguments.
+    integer.graph.eliminate_dead_code()
+    integer.recompile()
+    drop_unused_graph_state(integer)
     golden, quantize_goldens = _quantize_outputs(integer, program.inputs)
     expected = _outputs(reference.output)
     match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))

@@ -33,7 +33,7 @@ def _owner_fqn(node: Any) -> str:
     return max(paths, key=lambda p: p.count("."), default="")
 
 
-def _drop_unused_graph_state(graph_module: Any) -> int:
+def drop_unused_graph_state(graph_module: Any) -> int:
     """Remove parameters/buffers no live ``get_attr`` reads.
 
     PT2E's frozen-weight conversion adds an int8 ``_frozen_param*`` but leaves the original
@@ -123,7 +123,7 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
 
     converted = convert_pt2e(prepared, use_reference_representation=False, fold_quantize=True)
     bias = bias_onto_accumulator_grid(converted) if recipe.bias == "accumulator_grid" else None
-    pruned = _drop_unused_graph_state(converted)
+    pruned = drop_unused_graph_state(converted)
     from torchao.quantization.pt2e import allow_exported_model_train_eval
 
     allow_exported_model_train_eval(converted)
@@ -138,4 +138,4 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
     return converted, stats
 
 
-__all__ = ["quantize"]
+__all__ = ["drop_unused_graph_state", "quantize"]

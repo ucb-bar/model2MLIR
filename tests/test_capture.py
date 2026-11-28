@@ -54,6 +54,9 @@ def test_int8_bundle_has_integer_contractions_and_exact_reference(bundles):
     assert record["quantize_goldens"] == program["census"]["quantize_ops"] > 0
     recipe = json.loads((bundles["int8"] / "recipe.json").read_text())
     assert recipe["schema"] == "m2m.quant_recipe.v1"
+    module = parse_module((bundles["int8"] / program["dir"] / "model.mlir").read_text())
+    function = next(op for op in module.walk() if op.name == "func.func")
+    assert not [arg for arg in function.body.block.args if not list(arg.uses)]  # no dead state arguments
 
 
 def test_capture_is_deterministic(bundles, tmp_path):
