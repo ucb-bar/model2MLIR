@@ -11,6 +11,7 @@ num_hidden_layers = 2
 seq_len = 8              # forward
 prefill_tokens = 32      # prefill; the cache holds prefill_tokens + decode_tokens
 decode_tokens = 32
+mlp_widths = []          # optional per-layer gated-MLP width, zero-padded (outputs unchanged)
 
 # TinyLlama/TinyLlama-1.1B-Chat-v1.0 config.json (num_hidden_layers is set above).
 [params.config]

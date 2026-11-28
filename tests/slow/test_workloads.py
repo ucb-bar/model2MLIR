@@ -53,3 +53,19 @@ def test_release_workload_captures_cleanly(workload, fmt, session, tmp_path):
             assert census["quantize_ops"] > 0
         elif fmt == "fp32":
             assert census["integer_contractions"] == 0 and "quant_ext" not in census["dialects"]
+
+
+def test_tiny_llama_mlp_padding_changes_shapes_not_outputs():
+    if importlib.util.find_spec("transformers") is None:
+        pytest.skip("tiny_llama needs transformers")
+    import torch
+
+    from m2m.workload import load_workload
+
+    (plain,) = load_workload("tiny_llama").build()
+    (padded,) = load_workload("tiny_llama", ["mlp_widths=[6096,5728]"]).build()
+    with torch.no_grad():
+        assert torch.equal(plain.module(*plain.inputs), padded.module(*padded.inputs))
+    layers = padded.module.lm.model.layers
+    assert [layer.mlp.gate_proj.out_features for layer in layers] == [6096, 5728]
+    assert [layer.mlp.down_proj.in_features for layer in layers] == [6096, 5728]

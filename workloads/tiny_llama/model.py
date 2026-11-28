@@ -7,7 +7,9 @@ Programs (``params.programs``):
              ``[2, layers, 1, kv_heads, capacity, head_dim]`` and per-layer positions ``[layers]``.
 ``decode``   one token ``[1, 1]``, KV cache, positions -> next logits, KV cache, positions.
 
-``capacity = prefill_tokens + decode_tokens``. The caches are explicit tensors: each
+``capacity = prefill_tokens + decode_tokens``. ``mlp_widths`` optionally pads each layer's
+gated MLP to a wider intermediate width with zero channels (zero gate and up rows, zero
+down columns), which leaves every output unchanged and only changes contraction shapes. The caches are explicit tensors: each
 program returns its updated state instead of mutating a module buffer, and the
 updates are a padded prefill and a masked select, so the captured programs keep
 static shapes.
@@ -128,6 +130,34 @@ class Decode(_CacheStage):
         return self._run(input_ids, torch.arange(input_ids.shape[1]) + position[0:1])
 
 
+def _pad_linear(linear: nn.Linear, *, out_features: int | None = None, in_features: int | None = None) -> nn.Linear:
+    """``linear`` with zero rows/columns appended; the original outputs are unchanged."""
+    out_features = out_features or linear.out_features
+    in_features = in_features or linear.in_features
+    padded = nn.Linear(in_features, out_features, bias=linear.bias is not None)
+    with torch.no_grad():
+        padded.weight.zero_()
+        padded.weight[:linear.out_features, :linear.in_features] = linear.weight
+        if linear.bias is not None:
+            padded.bias.zero_()
+            padded.bias[:linear.out_features] = linear.bias
+    return padded
+
+
+def _pad_mlp_widths(lm: nn.Module, widths: list[int]) -> None:
+    """Pad each layer's gated MLP intermediate width with zero channels."""
+    layers = lm.model.layers
+    if len(widths) != len(layers):
+        raise ValueError(f"mlp_widths has {len(widths)} entries for {len(layers)} layers")
+    for layer, width in zip(layers, widths):
+        mlp = layer.mlp
+        if width < mlp.gate_proj.out_features:
+            raise ValueError(f"mlp width {width} is narrower than {mlp.gate_proj.out_features}")
+        mlp.gate_proj = _pad_linear(mlp.gate_proj, out_features=width)
+        mlp.up_proj = _pad_linear(mlp.up_proj, out_features=width)
+        mlp.down_proj = _pad_linear(mlp.down_proj, in_features=width)
+
+
 def _tokens(vocab: int, length: int, seed: int) -> torch.Tensor:
     return torch.randint(0, vocab, (1, length), generator=torch.Generator().manual_seed(seed))
 
@@ -137,6 +167,8 @@ def build(params: dict, *, seed: int) -> list[Program]:
                          use_cache=False)
     torch.manual_seed(seed)
     lm = LlamaForCausalLM(config).to(torch.float32).eval()
+    if params["mlp_widths"]:
+        _pad_mlp_widths(lm, [int(w) for w in params["mlp_widths"]])
     vocab, prefill_tokens = config.vocab_size, int(params["prefill_tokens"])
     capacity = prefill_tokens + int(params["decode_tokens"])
     unknown = set(params["programs"]) - {"forward", "prefill", "decode"}

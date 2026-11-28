@@ -14,6 +14,10 @@ Programs, chosen with `programs`:
   and positions. Cache updates are a padded prefill and a masked select, so both
   programs have static shapes. decode's cache and positions are bound to prefill's.
 
+`mlp_widths` pads each layer's gated MLP to a wider intermediate width with zero channels.
+Every output is unchanged; only the contraction shapes change, for example to match a
+previous capture whose MLPs were padded to bucket widths (`--set 'mlp_widths=[6096,5728]'`).
+
 ```sh
 m2m capture tiny_llama --format int8 --out out/tiny_llama/int8
 m2m capture tiny_llama --format int8 --set 'programs=["prefill","decode"]' --out out/tiny_llama/session-int8
