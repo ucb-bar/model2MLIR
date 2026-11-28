@@ -73,7 +73,24 @@ def _environment(workload: Workload) -> dict[str, str]:
     return dict(sorted(versions.items()))
 
 
-def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray]]:
+def _quantize_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """The module's outputs and the output of every quantize op, in graph order."""
+    quantize = torch.ops.quantized_decomposed.quantize_per_tensor.default
+    recorded: list[np.ndarray] = []
+
+    class Recorder(torch.fx.Interpreter):
+        def run_node(self, node: Any) -> Any:
+            value = super().run_node(node)
+            if node.op == "call_function" and node.target is quantize:
+                recorded.append(to_numpy(value))
+            return value
+
+    with torch.no_grad():
+        outputs = Recorder(module).run(*inputs)
+    return _outputs(outputs), recorded
+
+
+def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray]]:
     from m2m.quantize.integer_reference import run_pt2e_integer_reference
     from m2m.quantize.integerize import integerize_pt2e
     from m2m.quantize.pt2e import quantize
@@ -87,8 +104,7 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     integer, receipt = integerize_pt2e(quantized, program.inputs)
     if receipt["refusals"]:
         raise CaptureError(f"{program.name}: contractions left in float: {receipt['refusals'][:3]}")
-    with torch.no_grad():
-        golden = _outputs(integer(*program.inputs))
+    golden, quantize_goldens = _quantize_outputs(integer, program.inputs)
     expected = _outputs(reference.output)
     match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))
     record = {**stats, "integerized": receipt["quantized_contractions_integerized"],
@@ -96,7 +112,8 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
                                     "contractions": reference.contraction_count}}
     if not match:
         raise CaptureError(f"{program.name}: integerized outputs differ from the integer reference")
-    return integer, record, golden
+    record["quantize_goldens"] = len(quantize_goldens)
+    return integer, record, golden, quantize_goldens
 
 
 def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
@@ -130,19 +147,24 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     for program in workload.build(seed=seed):
         with torch.no_grad():
             float_outputs = _outputs(program.module(*program.inputs))
-        module, record, golden, reference = program.module, None, float_outputs, None
+        module, record, golden, reference, quantize_goldens = program.module, None, float_outputs, None, None
         if loaded_recipe is not None:
-            module, record, golden = _quantize(program, loaded_recipe)
+            module, record, golden, quantize_goldens = _quantize(program, loaded_recipe)
             reference = float_outputs
             record["agreement"] = _agreement(golden, float_outputs)
         result = convert(module, program.inputs, conv_lowering=conv_lowering)
         if result.opaque_calls and not allow_opaque:
             raise CaptureError(f"{program.name}: ops left as opaque calls: {result.opaque_calls}")
+        program_census = census(result.module)
+        if quantize_goldens is not None and len(quantize_goldens) != program_census["quantize_ops"]:
+            raise CaptureError(f"{program.name}: {len(quantize_goldens)} quantize nodes, "
+                               f"{program_census['quantize_ops']} quant_ext ops")
         entry = write_program(staging / "programs" / program.name, mlir_text=result.mlir_text,
-                              arguments=result.arguments, outputs=golden, reference_fp32=reference)
+                              arguments=result.arguments, outputs=golden, reference_fp32=reference,
+                              quantize_goldens=quantize_goldens)
         programs.append({"name": program.name, "dir": f"programs/{program.name}", **entry,
                          "aten_ops": result.aten_ops,
-                         "census": {k: v for k, v in census(result.module).items()
+                         "census": {k: v for k, v in program_census.items()
                                     if k in ("ops", "integer_contractions", "float_contractions",
                                              "quantize_ops", "opaque_calls")},
                          "quantization": record})

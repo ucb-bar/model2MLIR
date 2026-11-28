@@ -35,7 +35,7 @@ def test_bundle_layout_and_manifest(bundles, fmt):
     (program,) = manifest["programs"]
     files = sorted(program["files"])
     assert files == sorted(["model.mlir", "weights.safetensors", "inputs.npz", "outputs.npz"]
-                           + (["reference_fp32.npz"] if fmt == "int8" else []))
+                           + (["reference_fp32.npz", "quantize_goldens.npz"] if fmt == "int8" else []))
     assert program["census"]["opaque_calls"] == {}
     kinds = {row["kind"] for row in program["arguments"]}
     assert "input" in kinds and kinds <= {"input", "parameter", "buffer", "constant"}
@@ -51,6 +51,7 @@ def test_int8_bundle_has_integer_contractions_and_exact_reference(bundles):
     assert record["integerized"] == 6 == program["census"]["integer_contractions"]
     assert record["integer_reference"]["status"] == "match"
     assert record["agreement"]["cosine"] > 0.99
+    assert record["quantize_goldens"] == program["census"]["quantize_ops"] > 0
     recipe = json.loads((bundles["int8"] / "recipe.json").read_text())
     assert recipe["schema"] == "m2m.quant_recipe.v1"
 

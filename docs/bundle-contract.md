@@ -16,6 +16,7 @@ complete interface between the two: a consumer never imports `m2m`.
     inputs.npz                      every user input, keyed by argument name
     outputs.npz                     golden outputs out0, out1, ... of the converted program
     reference_fp32.npz              int8 only: the float program's outputs on the same inputs
+    quantize_goldens.npz            int8 only: q0, q1, ...: the output of every quantize, in program order
   inspect/                          written by `m2m inspect`; not part of the contract
 ```
 
@@ -43,7 +44,7 @@ Each `programs[]` entry:
 | `results[]` | `index`, `dtype`, `shape`, `golden` file and `key` |
 | `aten_ops` | ATen operator counts of the decomposed program that was imported |
 | `census` | `ops`, `integer_contractions`, `float_contractions`, `quantize_ops`, `opaque_calls` |
-| `quantization` | int8: `annotated` per operator, `excluded`, `calibration_samples`, `integerized`, `bias_grid`, `integer_reference.status`, `agreement` with `reference_fp32` (`cosine`, `max_abs`, `rel_rmse`) |
+| `quantization` | int8: `annotated` per operator, `excluded`, `calibration_samples`, `integerized`, `bias_grid`, `integer_reference.status`, `agreement` with `reference_fp32` (`cosine`, `max_abs`, `rel_rmse`), `quantize_goldens` (count) |
 
 Each `bindings[]` entry says that a result of one program is passed as an input of
 another when the programs run in sequence:
@@ -62,6 +63,10 @@ also be checked on its own.
 3. A bundle with an opaque `func.call` is written only with `--allow-opaque`.
 4. Goldens come from the exact module that was converted: for int8, the integerized
    PT2E program, whose outputs must equal the independent integer reference exactly.
+   `quantize_goldens.npz` holds the k-th quantize node's output for the k-th
+   `quant_ext.quantize_per_tensor` op in program order. A consumer can anchor each
+   quantization to it, so a one-code rounding difference caused by a different
+   floating-point summation order upstream is not amplified through later layers.
 5. Additive fields keep `v1`; renaming or removing a field changes the schema version.
 
 ## IR
