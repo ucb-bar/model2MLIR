@@ -1,4 +1,4 @@
-"""Operations for the ``compgen.quant`` dialect.
+"""Operations for the ``quant_ext`` dialect.
 
 Each op mirrors a TorchAO / PyTorch ``quantized_decomposed`` op exactly
 so that the FX→xDSL importer can emit them directly instead of opaque

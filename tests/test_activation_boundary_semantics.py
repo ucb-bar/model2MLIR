@@ -62,8 +62,7 @@ def native_activation(tmp_path, model, array, optimization):
     # Runtime boundary values are supplied after compilation; they are not
     # constants or compiler-selected example values in the exported program.
     example = torch.zeros(array.shape, dtype=torch.from_numpy(array).dtype)
-    converted = m2m.convert(model, (example,), backend="fx_importer", level="linalg-on-tensors")
-    assert converted.ok, converted.diagnostics
+    converted = m2m.convert(model, (example,))
     converted.module.verify()
     assert "func.call" not in converted.mlir_text
     converted.module.body.block.first_op.attributes["llvm.emit_c_interface"] = UnitAttr()

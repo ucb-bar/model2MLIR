@@ -14,7 +14,7 @@ from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
 from m2m.ir.decompositions import decompose_scaled_dot_product_attention
-from m2m.ir.torchmlir_decomps import _sdpa
+from m2m.ir.export_decomps import _sdpa
 
 
 def _direct(scale, causal, *, options=None):

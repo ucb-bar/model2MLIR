@@ -96,9 +96,8 @@ def test_exported_silu_retains_opmath(dtype, elem):
             return torch.nn.functional.silu(x)
 
     result = m2m.convert(
-        Model(), (_input(dtype),), backend="fx_importer", level="linalg-on-tensors"
+        Model(), (_input(dtype),)
     )
-    assert result.ok, result.diagnostics
     exp = [op for op in result.module.walk() if op.name == "math.exp"]
     assert len(exp) == 1 and exp[0].results[0].type == builtin.f32
     assert sum(op.name == "arith.truncf" for op in result.module.walk()) == int(

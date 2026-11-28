@@ -5,7 +5,7 @@ import math
 import m2m
 import pytest
 import torch
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 
 
 class Search(torch.nn.Module):
@@ -59,11 +59,9 @@ def test_float_bucketize_nan_in_last_bucket_and_finite_boundaries(right):
     # Non-decreasing, non-NaN boundaries: duplicate zeros exercise left/right insertion.
     boundaries = torch.tensor([-1.0, -0.0, 0.0, 1.0], dtype=torch.float32)
     values = torch.tensor([float("nan"), -float("inf"), float("inf"), -1.0, -0.0, 0.0, 1.0, 2.0])
-    result = m2m.convert(Search(right).eval(), (values, boundaries), backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(Search(right).eval(), (values, boundaries))
     result.module.verify()
     assert not opaque_report(result.mlir_text)
-    assert result.capture_trace["status"] == "complete"
     generic = next(op for op in result.module.walk() if op.name == "linalg.generic")
     observed = []
     predicates = set()
@@ -81,8 +79,8 @@ def test_float_bucketize_nan_in_last_bucket_and_finite_boundaries(right):
 def test_signed_integer_bucketize_preserves_existing_comparison(right):
     boundaries = torch.tensor([-4, -1, -1, 3], dtype=torch.int64)
     values = torch.tensor([-(2**63), -4, -1, 0, 3, 2**63 - 1], dtype=torch.int64)
-    result = m2m.convert(Search(right).eval(), (values, boundaries), backend="fx_importer")
-    assert result.ok and not opaque_report(result.mlir_text)
+    result = m2m.convert(Search(right).eval(), (values, boundaries))
+    assert not opaque_report(result.mlir_text)
     generic = next(op for op in result.module.walk() if op.name == "linalg.generic")
     observed = []
     for value in values.tolist():
@@ -97,6 +95,5 @@ def test_signed_integer_bucketize_preserves_existing_comparison(right):
 def test_unproved_unsigned_bucketize_refuses_signed_comparison(dtype):
     values = torch.tensor([0, 1], dtype=dtype)
     boundaries = torch.tensor([0, 1], dtype=dtype)
-    result = m2m.convert(Search(False).eval(), (values, boundaries), backend="fx_importer")
-    assert result.ok
+    result = m2m.convert(Search(False).eval(), (values, boundaries))
     assert opaque_report(result.mlir_text) == {"aten_bucketize": 1}

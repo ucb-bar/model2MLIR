@@ -9,27 +9,16 @@ from m2m.ir.decompositions import build_softmax_body
 
 
 @pytest.mark.parametrize("elem", [builtin.bf16, builtin.f16])
-@pytest.mark.parametrize("named", [False, True])
 @pytest.mark.parametrize("shape,dim", [([2, 1024], -1), ([2, 1024, 3], 1)])
-def test_half_softmax_uses_f32_until_final_output(elem, named, shape, dim):
+def test_half_softmax_uses_f32_until_final_output(elem, shape, dim):
     t = builtin.TensorType(elem, shape)
     block = Block(arg_types=[t])
-    if named:
-        from m2m.ir.linalg_ext.ops import SoftmaxOp
-
-        op = SoftmaxOp(block.args[0], dim % len(shape), t)
-        ops, result = [op], op.result
-    else:
-        ops, result = build_softmax_body(block.args[0], dim=dim)
+    ops, result = build_softmax_body(block.args[0], dim=dim)
     block.add_ops(ops)
     block.add_op(func.ReturnOp(result))
     module = builtin.ModuleOp(
         [func.FuncOp("forward", ([t], [t]), region=Region(block))]
     )
-    if named:
-        from m2m.transforms import expand_to_linalg
-
-        expand_to_linalg(module)
     module.verify()
     reductions = [op for op in module.walk() if op.name == "linalg.reduce"]
     assert len(reductions) == 2

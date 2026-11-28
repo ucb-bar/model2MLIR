@@ -3,7 +3,7 @@ import copy
 
 import pytest
 import torch
-from m2m.ir.torchmlir_decomps import inline_set_grad_hops
+from m2m.ir.export_decomps import inline_set_grad_hops
 
 
 class NestedOutputs(torch.nn.Module):
@@ -127,7 +127,6 @@ def test_public_traced_conversion_accepts_verified_inlined_output():
         def forward(self, input):
             return input.sin()[:, 1:]
 
-    result = m2m.convert(TensorOutput(), (torch.ones(3, 8),), backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(TensorOutput(), (torch.ones(3, 8),))
     assert result.module is not None
     assert not any("opaque" in str(op.name) for op in result.module.walk())

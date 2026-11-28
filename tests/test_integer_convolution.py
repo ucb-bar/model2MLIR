@@ -6,7 +6,7 @@ from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
 import m2m
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report, set_conv_lowering
 from m2m.ir.decompositions import decompose_convolution
 
 
@@ -14,7 +14,7 @@ from m2m.ir.decompositions import decompose_convolution
 @pytest.mark.parametrize('groups', [1, 2])
 @pytest.mark.parametrize('bias', [False, True])
 def test_integer_convolution_uses_integer_reduction(monkeypatch, lowering, groups, bias):
-    monkeypatch.setenv('M2M_CONV_LOWERING', lowering)
+    set_conv_lowering(monkeypatch, lowering)
     types = [builtin.TensorType(builtin.i32, [2, 4, 7, 8]),
              builtin.TensorType(builtin.i32, [6, 4 // groups, 3, 2])]
     if bias:
@@ -53,8 +53,7 @@ def test_public_nhwc_hwio_integer_convolution_capture_has_no_opaque(readout):
     inputs = (torch.randint(-3, 4, (2, 5, 6, 4), dtype=torch.int8),
               torch.randint(-3, 4, (2, 3, 4, 6), dtype=torch.int8),
               torch.arange(-3, 3, dtype=torch.int32))
-    converted = m2m.convert(PublicConv().eval(), inputs, backend='fx_importer')
-    assert converted.ok, converted.diagnostics
+    converted = m2m.convert(PublicConv().eval(), inputs)
     assert not opaque_report(converted.mlir_text)
     converted.module.verify()
     assert 'arith.muli' in converted.mlir_text

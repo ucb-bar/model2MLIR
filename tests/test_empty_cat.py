@@ -5,7 +5,7 @@ from xdsl.dialects.builtin import TensorType, f32
 from xdsl.dialects.tensor import EmptyOp
 
 import m2m
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 from m2m.ir.decompositions import decompose_cat
 
 
@@ -18,8 +18,7 @@ def test_rank_one_empty_can_accompany_rank_four(dim, empty_first):
 
     inputs = (torch.empty(0), torch.arange(24, dtype=torch.float32).reshape(1, 2, 3, 4))
     expected = Model()(*inputs)
-    result = m2m.convert(Model(), inputs, backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(Model(), inputs)
     assert opaque_report(result.mlir_text) == {}
     result.module.verify()
     function = next(op for op in result.module.walk() if op.name == "func.func")
@@ -39,8 +38,7 @@ def test_omitted_empty_operand_still_controls_result_type(empty_dtype, value_dty
 
     inputs = (torch.empty(0, dtype=empty_dtype), torch.ones(1, 2, 3, 4, dtype=value_dtype))
     assert Model()(*inputs).dtype == expected_dtype
-    result = m2m.convert(Model(), inputs, backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(Model(), inputs)
     assert opaque_report(result.mlir_text) == {}
     result.module.verify()
     concat = next(op for op in result.module.walk() if op.name == "tensor.concat")
@@ -53,8 +51,7 @@ def test_same_rank_empty_axis_and_all_empty_vectors_remain_valid():
             return torch.cat((empty, value), dim=0)
 
     for inputs in [(torch.empty(0, 4), torch.ones(3, 4)), (torch.empty(0), torch.empty(0))]:
-        result = m2m.convert(Model(), inputs, backend="fx_importer", capture_trace=True)
-        assert result.ok, result.diagnostics
+        result = m2m.convert(Model(), inputs)
         assert opaque_report(result.mlir_text) == {}
         result.module.verify()
 

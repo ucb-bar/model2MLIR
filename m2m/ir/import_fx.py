@@ -1,12 +1,12 @@
 """FX graph to xDSL/MLIR conversion.
 
-Converts PyTorch FX graphs (from torch.export) into CompGen's canonical
-Payload IR using real xDSL linalg/arith/tensor ops where decompositions
-exist, and opaque func.call for ops without known decompositions.
+Converts PyTorch FX graphs (from torch.export) into standard MLIR using real
+xDSL linalg/arith/tensor ops where decompositions exist, and opaque func.call
+for ops without known decompositions.
 
 Invariants:
     - Every FX node maps to at least one xDSL op (or a diagnostic).
-    - Decomposed ops get ``compgen.region_id`` attributes for Recipe IR targeting.
+    - Decomposed ops carry ``prov.*`` provenance attributes.
     - Unsupported ops fall back to ``func.call`` (flagged as opaque).
     - The output module passes the xDSL verifier.
 """
@@ -67,17 +67,7 @@ from m2m.ir.decompositions import (
     DecompFn,
     reset_region_counters,
 )
-from m2m.ir.types import Float8E4M3FNType, Float8E5M2Type
 
-# Tags the FX-side graph passes (in ``compgen.transforms.graph_passes``) set
-# on ``node.meta``. ``FXImporter`` forwards each onto the emitted xDSL ops
-# so downstream Recipe-IR passes don't have to re-detect patterns the FX
-# stage already recognized.
-_FX_META_FORWARD_KEYS = (
-    "_compgen_pattern",
-    "_compgen_transpose_absorbed",
-    "_compgen_fuse_dequant",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -135,14 +125,6 @@ def family_of(hint: str | None) -> str | None:
     return _FAMILY_OF.get(hint) if hint else None
 
 
-def high_level_named_ops() -> set:
-    """The named ``*_ext`` op types the high-level form (``emit_named_ops``) can emit.
-    Every one MUST have an expander in ``m2m.transforms.expand_ext.EXPANDERS`` (enforced by
-    tests/test_transforms.py). Lazily imported to avoid a dialect import at module load."""
-    from m2m.ir.linalg_ext.ops import LayerNormOp, SoftmaxOp
-    return {SoftmaxOp, LayerNormOp}
-
-
 # Fallback when a decomposition emitted a named op but set no pattern_hint: infer the
 # (op-kind, family) straight from the MLIR op name, so tagging is 100% regardless of
 # whether each decomposition remembered a hint. Maps op.name -> (prov.op, prov.family).
@@ -172,16 +154,14 @@ def _forward_fx_meta(
     """Copy FX node meta + DecompResult.pattern_hint onto ``op.attributes`` and stamp the
     canonical taxonomy (``prov.op`` fine kind + ``prov.family`` coarse family) on EVERY op.
 
-    - ``_compgen_pattern`` (FX-level tag) -> ``prov._pattern_hint``
-    - ``decomp_hint`` (decomp-side explicit tag) wins when FX didn't set one.
+    - ``decomp_hint`` (the decomposition's tag) -> ``prov._pattern_hint``
     - ``prov.op`` <- effective hint; ``prov.family`` <- family_of(hint), backfilled only
       when a decomposition didn't already set an (authoritative) family. This makes
       family tagging 100% consistent regardless of whether each decomposition remembered.
 
     Idempotent: won't overwrite an existing attribute.
     """
-    fx_hint = fx_meta.get("_compgen_pattern") if isinstance(fx_meta, dict) else None
-    effective_hint = fx_hint or decomp_hint
+    effective_hint = decomp_hint
     if effective_hint and "prov._pattern_hint" not in op.attributes:
         op.attributes["prov._pattern_hint"] = StringAttr(str(effective_hint))
     # canonical two-level taxonomy (matchable by downstream passes):
@@ -201,16 +181,6 @@ def _forward_fx_meta(
         op.attributes["prov.family"] = StringAttr(fam)  # authoritative coarse family
 
     if isinstance(fx_meta, dict):
-        from m2m.capture.trace import stamp_mlir_sources
-
-        custom = fx_meta.get("custom") or {}
-        stamp_mlir_sources(op, fx_meta.get("_m2m_node_id") or custom.get("m2m_node_id"),
-                           fx_meta["_m2m_origin_ids"] if "_m2m_origin_ids" in fx_meta
-                           else custom.get("m2m_lineage", ()))
-        if fx_meta.get("_compgen_transpose_absorbed") and "prov.transpose_absorbed" not in op.attributes:
-            op.attributes["prov.transpose_absorbed"] = StringAttr("true")
-        if fx_meta.get("_compgen_fuse_dequant") and "prov.fuse_dequant" not in op.attributes:
-            op.attributes["prov.fuse_dequant"] = StringAttr("true")
         # provenance: trace each op back to its PyTorch origin (the source aten op) and the
         # original torch dtype before any coercion (e.g. fp8 -> f32). Lets downstream/merlin
         # recover "what this represents in PyTorch" and the true low-precision dtype.
@@ -392,8 +362,7 @@ class FXImporter:
     allow_opaque_fallback: bool = True
     explicit_blackboxes: set[str] = field(default_factory=set)
     dynamic_decompositions: dict[str, DecompFn] = field(default_factory=dict)
-    emit_named_ops: bool = False  # high-level form: emit linalg_ext.* composites
-    trace_dispositions: dict[str, Any] = field(default_factory=dict)
+    func_name: str = "forward"
 
     @property
     def decomposition_coverage(self) -> float:
@@ -452,8 +421,7 @@ class FXImporter:
                 return False
             carried_types = [v.type for v in carried_ssa]
 
-            sub = FXImporter(allow_opaque_fallback=self.allow_opaque_fallback,
-                             emit_named_ops=self.emit_named_ops)
+            sub = FXImporter(allow_opaque_fallback=self.allow_opaque_fallback)
             fake_ep = SimpleNamespace(graph=body_gm.graph, graph_module=body_gm,
                                       graph_signature=getattr(body_gm, "graph_signature", None))
             sub_mod = sub.import_graph(fake_ep)
@@ -547,51 +515,6 @@ class FXImporter:
         placeholders = [n for n in nodes if n.op == "placeholder"]
         call_nodes = [n for n in nodes if n.op == "call_function"]
         output_nodes = [n for n in nodes if n.op == "output"]
-
-        # Resolve torchao subclass-inner-tensor access chains to a full attribute path.
-        # torch>=2.8 + torchao leave weight-only quant unfolded as
-        #   w_placeholder -> access("tensor_impl") -> access("int_data"/"scale")
-        # whose inner tensors are never externalized; decompose_access_subclass_inner_tensor
-        # would emit an uninitialized tensor.empty for them (silent garbage). Tag each access
-        # node with the model attribute path of the value it reads (e.g.
-        # "model...qkv_proj.weight.tensor_impl.int_data") so a consumer can bind the real data.
-        sig = getattr(exported_program, "graph_signature", None)
-        _in2param = dict(getattr(sig, "inputs_to_parameters", {})) if sig else {}
-        _in2buf = dict(getattr(sig, "inputs_to_buffers", {})) if sig else {}
-        _ACCESS = "access_subclass_inner_tensor"
-
-        def _resolve_subclass_path(node):
-            args = getattr(node, "args", ())
-            if len(args) < 2 or not isinstance(args[1], str):
-                return None
-            base, inner = args[0], args[1]
-            bop = getattr(base, "op", None)
-            if bop == "placeholder":
-                root = _in2param.get(base.name) or _in2buf.get(base.name) or base.name
-                return f"{root}.{inner}"
-            if bop == "get_attr":
-                return f"{base.target}.{inner}"           # constant/lifted weight FQN
-            if bop == "call_function" and _ACCESS in str(base.target):
-                parent = _resolve_subclass_path(base)
-                return f"{parent}.{inner}" if parent else None
-            return None
-
-        _quant_inner_key: dict[str, str] = {}
-        for n in nodes:
-            if n.op == "call_function" and _ACCESS in str(n.target):
-                k = _resolve_subclass_path(n)
-                if k:
-                    _quant_inner_key[n.name] = k
-        import os as _os
-        if _os.environ.get("M2M_DEBUG_QINNER"):
-            _acc = [n for n in nodes if n.op == "call_function" and _ACCESS in str(n.target)]
-            print(f"[qinner] access nodes={len(_acc)} resolved={len(_quant_inner_key)} "
-                  f"in2param={len(_in2param)}", flush=True)
-            for n in _acc[:4]:
-                b = n.args[0] if n.args else None
-                print(f"[qinner]   {n.name} base.op={getattr(b,'op',None)} "
-                      f"base.name={getattr(b,'name',None)} inner={n.args[1] if len(n.args)>1 else None} "
-                      f"-> {_quant_inner_key.get(n.name)}", flush=True)
 
         # Build xDSL types for each node from meta
         node_types: dict[str, TensorType] = {}
@@ -810,23 +733,6 @@ class FXImporter:
                           and (size is None or list(known_type.get_shape()) == list(size))
                           and (dtype is None or known_type.element_type == _torch_dtype_to_xdsl(dtype)))
                 if proven:
-                    source_id = node.meta.get("_m2m_node_id")
-                    if source_id:
-                        self.trace_dispositions[source_id] = {
-                            "status": "eliminated", "reason": "verified static tensor metadata assertion",
-                            "asserted_dtype": str(dtype).removeprefix("torch.") if dtype is not None else None,
-                            "asserted_shape": list(size) if size is not None else None,
-                            "asserted_device": str(device) if device is not None else None,
-                            "asserted_layout": str(layout) if layout is not None else None,
-                            "qualification": "capture_specialization_not_runtime_device_proof",
-                            "evidence": {"input_node_id": inp.meta.get("_m2m_node_id"),
-                                         "imported_tensor_type": str(known_type),
-                                         "captured_device": str(getattr(captured, "device", None)),
-                                         "captured_layout": str(getattr(captured, "layout", None)),
-                                         "assertion_schema": str(node.target._schema),
-                                         "static_compare_passed": True},
-                            "input_node_id": inp.meta.get("_m2m_node_id"),
-                        }
                     continue
             if target_str == "aten.max_pool2d_with_indices.default":
                 # This decomposition emits only the value tensor. Torch export
@@ -896,12 +802,6 @@ class FXImporter:
                 idx = node.args[1]
                 if isinstance(idx, int) and 0 <= idx < len(outs):
                     value_map[node.name] = outs[idx]
-                    source_id = node.meta.get("_m2m_node_id")
-                    if source_id:
-                        self.trace_dispositions[source_id] = {
-                            "status": "alias", "alias_of_node_id": node.args[0].meta.get("_m2m_node_id"),
-                            "result_index": idx,
-                        }
                     continue
 
             if (
@@ -913,12 +813,6 @@ class FXImporter:
                 idx = node.args[1]
                 if idx == 0:
                     value_map[node.name] = value_map[node.args[0].name]
-                    source_id = node.meta.get("_m2m_node_id")
-                    if source_id:
-                        self.trace_dispositions[source_id] = {
-                            "status": "alias", "alias_of_node_id": node.args[0].meta.get("_m2m_node_id"),
-                            "result_index": idx,
-                        }
                     self.diagnostics.append(
                         ImportDiagnostic(
                             fx_node=node.name,
@@ -993,8 +887,6 @@ class FXImporter:
                     if hasattr(arg, "name") and arg.name in value_map
                 }
                 meta["_aten_target"] = target_str  # provenance: source aten op
-                meta["_emit_named_ops"] = self.emit_named_ops  # high-level form toggle
-                meta["_quant_inner"] = _quant_inner_key.get(node.name)  # subclass attr path
                 try:
                     result = decomp_fn(operands, meta, node.name)
                 except (IndexError, KeyError, TypeError) as decomp_err:
@@ -1034,17 +926,6 @@ class FXImporter:
 
                         if result.result is not None:
                             value_map[node.name] = result.result
-                            if not result.ops:
-                                source_id = node.meta.get("_m2m_node_id")
-                                aliased = next((arg for arg in node.all_input_nodes
-                                                if value_map.get(arg.name) is result.result), None)
-                                if source_id and aliased is not None:
-                                    self.trace_dispositions[source_id] = {
-                                        "status": "alias",
-                                        "alias_of_node_id": aliased.meta.get("_m2m_node_id"),
-                                        "result_index": 0,
-                                        "reason": "identity decomposition",
-                                    }
                         if result.results:
                             multi_results[node.name] = list(result.results)
 
@@ -1140,31 +1021,13 @@ class FXImporter:
                 func_type = FunctionType.from_lists(arg_types, actual_ret_types)
 
         region = Region([block])
-        main_func = FuncOp("forward", func_type, region)
-        # Actual positional placeholder binding, not a name/content match.
-        # This records type correspondence only, not value/ownership admission.
-        source_ids = [(p.meta.get("custom") or {}).get("m2m_node_id") for p in placeholders]
-        fp8_arguments = any(isinstance(t, TensorType) and isinstance(t.element_type,
-                              (Float8E4M3FNType, Float8E5M2Type)) for t in arg_types)
-        if fp8_arguments and source_ids and all(isinstance(sid, str) and sid for sid in source_ids):
-            from xdsl.dialects.builtin import ArrayAttr
-            main_func.attributes["prov.argument_source_node_ids"] = ArrayAttr(
-                [StringAttr(sid) for sid in source_ids]
-            )
+        main_func = FuncOp(self.func_name, func_type, region)
 
         # Externs merged from while_loop body sub-imports (renamed, collision-free).
         pending = getattr(self, "_pending_extern_funcs", [])
         all_ops = list(extern_funcs) + list(pending) + [main_func]
         module = ModuleOp(all_ops)
 
-        # REQ-023 (generalised): every ``linalg.transpose`` gets a
-        # ``compgen.region_id`` + ``dispatch_id`` so the dispatch
-        # graph can resolve consumers' operands. When a transpose
-        # with permutation ``[1, 0]`` feeds a ``linalg.matmul``'s
-        # B operand, the matmul is also tagged with
-        # ``compgen.transposed_b="true"`` so providers can short-
-        # circuit by emitting a B^T kernel.
-        _annotate_transposes_and_matmuls(module)
 
         # linalg.matmul/quantized_matmul accumulate into their `outs` operand
         # (out += A·B), so the accumulator MUST be zero-initialized. The decompose
@@ -1234,10 +1097,6 @@ def _zero_fill_contraction_accumulators(module: ModuleOp) -> None:
         fill = FillOp(inputs=[zero.result], outputs=[empty.results[0]], res=[res_t])
         fill.attributes["prov.op"] = StringAttr("fill")
         fill.attributes["prov.family"] = StringAttr("fill")
-        from m2m.capture.trace import copy_mlir_sources
-
-        copy_mlir_sources(zero, op)
-        copy_mlir_sources(fill, op)
         # Inherit the contraction's source-module tag so the inserted init ops section with
         # their matmul (split_by_section buckets prov.module-less, operand-less ops as 'shared').
         mod = op.attributes.get("prov.module")
@@ -1248,88 +1107,6 @@ def _zero_fill_contraction_accumulators(module: ModuleOp) -> None:
         block.insert_op_before(zero, op)
         block.insert_op_before(fill, op)
         op.operands[len(op.inputs)] = fill.results[0]
-
-
-def _annotate_transposes_and_matmuls(module: ModuleOp) -> None:
-    """Generalised dispatch-region annotation (REQ-023 + REQ-026).
-
-    Walks the module once and stamps:
-
-    - Every ``linalg.transpose`` with ``compgen.region_id`` +
-      ``compgen.dispatch_id`` (idempotent — respects pre-existing
-      tags from in-tree decompositions).
-    - Every ``linalg.matmul`` whose B operand is a permutation-
-      ``[1, 0]`` transpose with ``compgen.transposed_b="true"``.
-    - Every ``func.call`` op (the opaque-fallback shape
-      ``func.call @aten_relu_default`` for unmapped ATen ops) with
-      ``compgen.region_id`` + ``compgen.dispatch_id``. Without this
-      tag, codegen-fallback's contract extractor can't surface them
-      as kernel boundaries (REQ-026's blocker for any opaque-call op).
-
-    Counters are kept distinct per-op-family so synthesised ids
-    don't collide with what decompositions assign.
-    """
-    from xdsl.dialects.func import CallOp
-    from xdsl.dialects.linalg import MatmulOp, TransposeOp
-
-    transpose_counter = 0
-    for op in module.walk():
-        if isinstance(op, TransposeOp):
-            existing_rid = op.attributes.get("prov.region_id")
-            if existing_rid is None:
-                rid = f"transpose_{transpose_counter}"
-                transpose_counter += 1
-                op.attributes["prov.region_id"] = StringAttr(rid)
-            else:
-                rid = existing_rid.data if isinstance(existing_rid, StringAttr) else None
-            if rid and "prov.dispatch_id" not in op.attributes:
-                op.attributes["prov.dispatch_id"] = StringAttr(rid)
-
-    # Opaque func.call annotation (REQ-026). Per-callee counters so
-    # ids stay readable: ``aten_relu_default_0``, ``aten_add_1``, etc.
-    callee_counters: dict[str, int] = {}
-    for op in module.walk():
-        if not isinstance(op, CallOp):
-            continue
-        if not (hasattr(op, "callee") and hasattr(op.callee, "string_value")):
-            continue
-        # External func declarations also surface as CallOps elsewhere
-        # but those have no `results`; skip them defensively.
-        if not op.results:
-            continue
-        existing_rid = op.attributes.get("prov.region_id")
-        if existing_rid is None:
-            callee = op.callee.string_value()
-            stem = callee.lstrip("@") if callee else "call"
-            count = callee_counters.get(stem, 0)
-            callee_counters[stem] = count + 1
-            rid = f"{stem}_{count}"
-            op.attributes["prov.region_id"] = StringAttr(rid)
-        else:
-            rid = existing_rid.data if isinstance(existing_rid, StringAttr) else None
-        if rid and "prov.dispatch_id" not in op.attributes:
-            op.attributes["prov.dispatch_id"] = StringAttr(rid)
-
-    for op in module.walk():
-        if not isinstance(op, MatmulOp):
-            continue
-        if "prov.transposed_b" in op.attributes:
-            continue  # already tagged by a decomposition
-        if len(op.operands) < 2:
-            continue
-        b_operand = op.operands[1]
-        producer = b_operand.owner
-        if not isinstance(producer, TransposeOp):
-            continue
-        # Check the permutation is [1, 0] — the only shape that's
-        # safe to advertise as "transposed B" for a 2D matmul.
-        perm_attr = producer.permutation
-        try:
-            perm = list(perm_attr.get_values()) if hasattr(perm_attr, "get_values") else None
-        except Exception:
-            perm = None
-        if perm == [1, 0]:
-            op.attributes["prov.transposed_b"] = StringAttr("true")
 
 
 def fx_to_xdsl(

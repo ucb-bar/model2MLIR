@@ -7,7 +7,7 @@ import m2m
 import numpy as np
 import pytest
 import torch
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 
 
 class DimExtremum(torch.nn.Module):
@@ -80,11 +80,9 @@ def test_dim_extremum_first_nan_tie_infinity_and_signed_zero(kind):
         ],
         dtype=torch.float32,
     )
-    result = m2m.convert(DimExtremum(kind).eval(), (values,), backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(DimExtremum(kind).eval(), (values,))
     result.module.verify()
     assert not opaque_report(result.mlir_text)
-    assert result.capture_trace["status"] == "complete"
     assert "9223372036854775807 : i64" in result.mlir_text
     generic = next(op for op in result.module.walk() if op.name == "linalg.generic")
     expected = torch.min(values, dim=1) if kind == "min" else torch.max(values, dim=1)
@@ -108,8 +106,8 @@ def test_dim_extremum_first_nan_tie_infinity_and_signed_zero(kind):
 def test_dim_extremum_preserves_first_nan_payload(kind):
     payloads = np.asarray([[0x7FC00011, 0x7FC00022, 0x3F800000]], dtype=np.uint32).view(np.float32)
     values = torch.from_numpy(payloads.copy())
-    result = m2m.convert(DimExtremum(kind).eval(), (values,), backend="fx_importer")
-    assert result.ok and not opaque_report(result.mlir_text)
+    result = m2m.convert(DimExtremum(kind).eval(), (values,))
+    assert not opaque_report(result.mlir_text)
     generic = next(op for op in result.module.walk() if op.name == "linalg.generic")
     expected = torch.min(values, dim=1) if kind == "min" else torch.max(values, dim=1)
     for order in permutations(range(payloads.shape[1])):
@@ -127,13 +125,12 @@ def test_dim_extremum_preserves_first_nan_payload(kind):
 @pytest.mark.parametrize("dtype", [torch.bool, torch.uint8])
 def test_unsigned_and_boolean_extrema_refuse_signed_integer_lowering(dtype):
     value = torch.tensor([[0, 1, 255 if dtype == torch.uint8 else 1]], dtype=dtype)
-    result = m2m.convert(DimExtremum("min").eval(), (value,), backend="fx_importer")
-    assert result.ok
+    result = m2m.convert(DimExtremum("min").eval(), (value,))
     assert opaque_report(result.mlir_text) == {"aten_min_dim": 1}
 
 
 def test_signed_integer_extremum_remains_lowered():
     value = torch.tensor([[3, -2, -2]], dtype=torch.int64)
-    result = m2m.convert(DimExtremum("min").eval(), (value,), backend="fx_importer")
-    assert result.ok and not opaque_report(result.mlir_text)
+    result = m2m.convert(DimExtremum("min").eval(), (value,))
+    assert not opaque_report(result.mlir_text)
     assert "arith.cmpi" in result.mlir_text

@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from m2m.coverage import validate_op
+from tests.helpers import validate_op
 
 X = (torch.randn(4, 8),)
 XY = (torch.randn(4, 8), torch.randn(4, 8))
@@ -179,7 +179,7 @@ def test_dynamic_op_lowers_to_standard_dialects(name, fn, inputs):
 @pytest.mark.parametrize("selected", [(), (0, 3, 6), tuple(range(7))])
 def test_dynamic_mask_cast_uses_source_extent(selected):
     import m2m
-    from m2m.coverage import opaque_report
+    from tests.helpers import opaque_report
     from xdsl.dialects.linalg import GenericOp
     from xdsl.dialects.tensor import DimOp, EmptyOp
 
@@ -189,10 +189,8 @@ def test_dynamic_mask_cast_uses_source_extent(selected):
 
     values = torch.tensor([True, False, True, False, True, False, True])
     mask = torch.tensor([index in selected for index in range(7)])
-    result = m2m.convert(MaskCast(), (values, mask), backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(MaskCast(), (values, mask))
     result.module.verify()
-    assert result.capture_trace["status"] == "complete"
     assert opaque_report(result.mlir_text) == {}
     assert "tensor<?xi64>" in result.mlir_text
     assert "tensor<-1" not in result.mlir_text
@@ -211,10 +209,9 @@ def test_dynamic_mask_cast_uses_source_extent(selected):
 
 
 @pytest.mark.parametrize("zero_mask", [False, True], ids=["mixed", "zero"])
-def test_dynamic_mask_cast_scatter_bundle_has_static_result(tmp_path, zero_mask):
+def test_dynamic_mask_cast_scatter_has_static_result(zero_mask):
     import m2m
-    from m2m.capture.bundle import write_bundle
-    from m2m.coverage import opaque_report
+    from tests.helpers import opaque_report
     from xdsl.dialects.builtin import DYNAMIC_INDEX, TensorType, i1, i64
     from xdsl.dialects.func import FuncOp
     from xdsl.dialects.linalg import GenericOp
@@ -225,15 +222,8 @@ def test_dynamic_mask_cast_scatter_bundle_has_static_result(tmp_path, zero_mask)
     if zero_mask:
         mask = torch.zeros_like(mask)
     inputs = (values, mask)
-    bundle = tmp_path / "bundle"
-    bundle.mkdir()
-    result = m2m.convert(
-        model, inputs, backend="fx_importer", capture_trace=True,
-        weights_path=str(bundle / "weights.safetensors"),
-    )
-    assert result.ok, result.diagnostics
+    result = m2m.convert(model, inputs)
     result.module.verify()
-    assert result.capture_trace["status"] == "complete"
     assert opaque_report(result.mlir_text) == {}
     functions = [op for op in result.module.walk() if isinstance(op, FuncOp)]
     assert len(functions) == 1
@@ -253,28 +243,11 @@ def test_dynamic_mask_cast_scatter_bundle_has_static_result(tmp_path, zero_mask)
     assert cast_dim.source is cast_generic.inputs[0]
     assert cast_generic.outputs[0] is cast_empty.tensor
 
-    write_bundle(
-        model, inputs, bundle, source_path=source, capture_regions=False,
-        capture_trace=True, conversion_result=result,
-    )
-    receipt = json.loads((bundle / "capture_receipt.json").read_text())
-    trace = json.loads((bundle / "frontend-trace.json").read_text())
-    metadata = json.loads((bundle / "meta.json").read_text())
-    golden = np.load(bundle / "golden.npy", allow_pickle=False)
-    expected = model(*inputs).detach().numpy()
-    assert trace["status"] == "complete"
-    assert receipt["artifacts"]["model.mlir"]["sha256"] == hashlib.sha256(
-        result.mlir_text.encode()
-    ).hexdigest()
-    assert receipt["source"]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
-    assert metadata["output_abi"] == [{"shape": [6], "dtype": "i64"}]
-    assert golden.dtype == np.int64 and golden.shape == (6,)
-    np.testing.assert_array_equal(golden, expected)
 
 
 def test_other_dynamic_elementwise_remains_opaque_but_parseable():
     import m2m
-    from m2m.coverage import opaque_report
+    from tests.helpers import opaque_report
 
     class MaskSine(torch.nn.Module):
         def forward(self, values, mask):
@@ -282,8 +255,7 @@ def test_other_dynamic_elementwise_remains_opaque_but_parseable():
 
     values = torch.tensor([True, False, True, False])
     mask = torch.tensor([True, False, False, True])
-    result = m2m.convert(MaskSine(), (values, mask), backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(MaskSine(), (values, mask))
     assert opaque_report(result.mlir_text) == {"aten_sin_default": 1}
     assert "tensor<-1" not in result.mlir_text
 
@@ -354,9 +326,7 @@ def test_conv_lowers_to_a_named_matmul(name, mod, shape):
         def forward(self, x):
             return self.m(x)
 
-    r = m2m.convert(_W(mod).eval(), (torch.randn(*shape),), backend="fx_importer",
-                    level="linalg-on-tensors")
-    assert r.ok, f"{name} failed to convert"
+    r = m2m.convert(_W(mod).eval(), (torch.randn(*shape),))
     assert "linalg.matmul" in r.mlir_text, (
         f"{name} did not lower to a named linalg.matmul; a matmul-matching vector schedule "
         f"cannot claim it and it would run scalar")
@@ -382,9 +352,7 @@ def test_grouped_conv_records_its_non_matmul_path():
         def forward(self, x):
             return self.m(x)
 
-    r = m2m.convert(_W(dw).eval(), (torch.randn(1, 8, 6, 6),), backend="fx_importer",
-                    level="linalg-on-tensors")
-    assert r.ok
+    r = m2m.convert(_W(dw).eval(), (torch.randn(1, 8, 6, 6),))
     assert "aten_convolution" not in r.mlir_text, "grouped conv fell back to an opaque call"
     assert 'prov.conv_path = "im2col_matmul"' in r.mlir_text
     assert "linalg.generic" in r.mlir_text
@@ -419,12 +387,10 @@ class _SpectralGating(torch.nn.Module):
 def test_spectral_gating_lowers_to_contractions():
     """The whole rfft2 -> gate -> irfft2 chain must reach real matmuls with nothing opaque."""
     import m2m
-    from m2m.coverage import opaque_report
+    from tests.helpers import opaque_report
 
     torch.manual_seed(0)
-    r = m2m.convert(_SpectralGating(8).eval(), (torch.randn(1, 196, 8),),
-                    backend="fx_importer", level="linalg-on-tensors")
-    assert r.ok
+    r = m2m.convert(_SpectralGating(8).eval(), (torch.randn(1, 196, 8),))
     assert sum(opaque_report(r.mlir_text).values()) == 0, opaque_report(r.mlir_text)
     # 2 for the real-input forward axis, 4 for the complex forward axis, 4 + 2 inverse.
     assert r.mlir_text.count("linalg.matmul") == 12, r.mlir_text.count("linalg.matmul")
@@ -437,7 +403,7 @@ def test_spectral_gating_lowers_to_contractions():
 def test_rfft_roundtrip_lowers(norm):
     """rfft2 -> irfft2 lowers for each normalization mode (the aten norm enum is read as data)."""
     import m2m
-    from m2m.coverage import opaque_report
+    from tests.helpers import opaque_report
 
     class _RT(torch.nn.Module):
         def __init__(self):
@@ -450,16 +416,14 @@ def test_rfft_roundtrip_lowers(norm):
             return torch.fft.irfft2(y, s=(8, 8), dim=(1, 2), norm=norm)
 
     torch.manual_seed(0)
-    r = m2m.convert(_RT().eval(), (torch.randn(1, 8, 8, 6),), backend="fx_importer",
-                    level="linalg-on-tensors")
-    assert r.ok
+    r = m2m.convert(_RT().eval(), (torch.randn(1, 8, 8, 6),))
     assert sum(opaque_report(r.mlir_text).values()) == 0, opaque_report(r.mlir_text)
 
 
 def test_rfft1d_lowers():
     """A 1-D rfft goes through the same generic path -- no per-rank special case."""
     import m2m
-    from m2m.coverage import opaque_report
+    from tests.helpers import opaque_report
 
     class _R1(torch.nn.Module):
         def __init__(self):
@@ -472,9 +436,7 @@ def test_rfft1d_lowers():
             return torch.view_as_real(y)
 
     torch.manual_seed(0)
-    r = m2m.convert(_R1().eval(), (torch.randn(1, 4, 16),), backend="fx_importer",
-                    level="linalg-on-tensors")
-    assert r.ok
+    r = m2m.convert(_R1().eval(), (torch.randn(1, 4, 16),))
     assert sum(opaque_report(r.mlir_text).values()) == 0, opaque_report(r.mlir_text)
 
 
@@ -486,7 +448,7 @@ def test_complex_unaware_op_fails_closed():
     that into a visible opaque call instead.
     """
     import m2m
-    from m2m.coverage import opaque_report
+    from tests.helpers import opaque_report
 
     class _SliceComplex(torch.nn.Module):
         def __init__(self):
@@ -498,8 +460,6 @@ def test_complex_unaware_op_fails_closed():
             return torch.view_as_real(y[:, :, 1:])
 
     torch.manual_seed(0)
-    r = m2m.convert(_SliceComplex().eval(), (torch.randn(1, 6, 6, 4),), backend="fx_importer",
-                    level="linalg-on-tensors")
-    assert r.ok, "must still produce a module"
+    r = m2m.convert(_SliceComplex().eval(), (torch.randn(1, 6, 6, 4),))
     opq = opaque_report(r.mlir_text)
     assert sum(opq.values()) > 0, "a complex slice must NOT be silently lowered as a real slice"

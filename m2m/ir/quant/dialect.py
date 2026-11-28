@@ -1,4 +1,4 @@
-"""Registration for the ``compgen.quant`` dialect."""
+"""Registration for the ``quant_ext`` dialect."""
 
 from __future__ import annotations
 

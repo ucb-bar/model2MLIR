@@ -24,9 +24,8 @@ class GuardedWithoutMessage(torch.nn.Module):
 @pytest.mark.parametrize("model_type", [Guarded, GuardedWithoutMessage])
 def test_actual_export_preserves_guard_as_ordered_standard_ir(model_type):
     result = m2m.convert(
-        model_type(), (torch.ones(4),), backend="fx_importer", capture_trace=True
+        model_type(), (torch.ones(4),)
     )
-    assert result.ok, result.diagnostics
     message = (
         "finite source input required" if model_type is Guarded
         else "source tensor assertion failed"
@@ -35,9 +34,6 @@ def test_actual_export_preserves_guard_as_ordered_standard_ir(model_type):
         "cf.assert" in result.mlir_text
         and message in result.mlir_text
     )
-    assert result.capture_trace["status"] == "complete", result.capture_trace[
-        "blockers"
-    ]
 
 
 @pytest.mark.parametrize(
@@ -129,21 +125,16 @@ def test_default_overload_cannot_accept_a_message_argument():
         assert_async([value], meta, "guard")
 
 
-@pytest.mark.parametrize("defaults", [True, False])
-def test_default_guard_preparation_preserves_original_and_global_effects(defaults):
+def test_default_guard_preparation_preserves_global_effects():
     from torch._library.utils import is_impure
 
-    from m2m.capture.torch_export import _prepare_exported_program
+    from m2m.export import prepare_program
 
     x = torch.ones(4)
     ep = torch.export.export(GuardedWithoutMessage(), (x,), strict=True)
-    original = str(ep.graph)
     effects = tuple(is_impure(op) for op in (
         torch.ops.aten._assert_async.default, torch.ops.aten._assert_async.msg))
-    prepared, _ = _prepare_exported_program(
-        ep, run_default_decompositions=defaults, export_decomposition_table=None
-    )
-    assert str(ep.graph) == original
+    prepared = prepare_program(ep, (x,))
     assert tuple(is_impure(op) for op in (
         torch.ops.aten._assert_async.default, torch.ops.aten._assert_async.msg)) == effects
     assert sum(n.target is torch.ops.aten._assert_async.msg
@@ -154,17 +145,6 @@ def test_default_guard_preparation_preserves_original_and_global_effects(default
         bad[0] = number
         with pytest.raises(RuntimeError):
             prepared.module()(bad)
-
-
-def test_source_guard_decomposition_override_refuses():
-    from m2m.capture.torch_export import _prepare_exported_program
-
-    ep = torch.export.export(GuardedWithoutMessage(), (torch.ones(4),), strict=True)
-    with pytest.raises(ValueError, match="cannot be overridden"):
-        _prepare_exported_program(
-            ep, run_default_decompositions=True,
-            export_decomposition_table={torch.ops.aten._assert_async.default: lambda _: None}
-        )
 
 
 @pytest.mark.parametrize("bad", [torch.tensor(1.), torch.ones(1, dtype=torch.bool)])

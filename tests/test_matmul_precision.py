@@ -191,10 +191,7 @@ def test_exported_half_matmul_keeps_wide_reduction(dtype, form):
     result = m2m.convert(
         Model(),
         tuple(torch.ones(s, dtype=dtype) for s in _case(form, 8)),
-        backend="fx_importer",
-        level="linalg-on-tensors",
     )
-    assert result.ok, result.diagnostics
     contractions = [
         op
         for op in result.module.walk()

@@ -4,32 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "m2m"
-version = "0.0.1"
-description = "Self-updating PyTorch/torchAO -> MLIR (linalg-on-tensors) frontend, built on torch-mlir"
+version = "0.1.0"
+description = "PyTorch / TorchAO programs to standard MLIR (linalg-on-tensors)"
 requires-python = ">=3.10"
 readme = "README.md"
+license = { file = "LICENSE" }
 dependencies = [
-    "torch>=2.4",
-    "xdsl>=0.24",
-    "structlog>=24.1",
+    "torch>=2.10,<2.11",
+    "xdsl>=0.72,<0.73",
     "numpy>=1.26",
-    "PyYAML>=6.0",
+    "safetensors>=0.4",
 ]
 
 [project.optional-dependencies]
-quant = ["torchao>=0.16"]
-jax = ["jax"]
+quant = ["torchao>=0.15,<0.18"]
 dev = ["pytest"]
-# Example workloads (LLMs / VLAs). Heavy; install on demand.
-examples = ["transformers>=4.44", "accelerate>=0.33"]
-vla = ["lerobot"]
-# torch-mlir is brought in via the third_party submodule source build
-# (build_tools/scripts/build_torch_mlir.sh), not as a PyPI dependency.
-
-[project.scripts]
-m2m = "m2m.cli:main"
-
-[tool.setuptools]
 
 [tool.setuptools.packages.find]
 where = ["."]

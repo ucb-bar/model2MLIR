@@ -1,0 +1,10 @@
+model2MLIR
+Copyright 2026 UC Berkeley Architecture Research (UCB-BAR)
+
+model2MLIR is licensed under the MIT License (LICENSE).
+
+m2m/quantize/recipe.py is derived from Merlin
+(https://github.com/ucb-bar/merlin, commit 2451b8134a7995d4e73efa3a465f975a1d532727),
+Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR), and is licensed
+under the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt). The file header
+names its source files and states that it was modified.

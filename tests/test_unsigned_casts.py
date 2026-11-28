@@ -16,15 +16,13 @@ def test_actual_fx_integer_cast_selects_its_source_signedness(source_dtype, targ
 
     values = torch.arange(256, dtype=torch.int16) if source_dtype == torch.uint8 else torch.arange(-128, 128, dtype=torch.int16)
     inputs = (values.to(source_dtype),)
-    result = m2m.convert(Cast(), inputs, backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(Cast(), inputs)
     result.module.verify()
     names = [op.name for op in result.module.walk()]
     expected = "arith.uitofp" if source_dtype == torch.uint8 else "arith.sitofp"
     forbidden = "arith.sitofp" if source_dtype == torch.uint8 else "arith.uitofp"
     assert expected in names
     assert forbidden not in names
-    assert result.capture_trace["status"] == "complete", result.capture_trace["blockers"]
     assert torch.equal(Cast()(*inputs), values.to(torch.float32))
 
 
@@ -34,8 +32,7 @@ def test_uint8_widening_zero_extends_before_a_later_float_conversion(target_dtyp
         def forward(self, x):
             return x.to(target_dtype).to(torch.float32)
 
-    result = m2m.convert(Cast(), (torch.arange(256).to(torch.uint8),), backend="fx_importer")
-    assert result.ok, result.diagnostics
+    result = m2m.convert(Cast(), (torch.arange(256).to(torch.uint8),))
     names = [op.name for op in result.module.walk()]
     assert "arith.extui" in names
     assert "arith.extsi" not in names
@@ -66,8 +63,7 @@ def test_bool_float_conversion_remains_unsigned():
         def forward(self, x):
             return x.float()
 
-    result = m2m.convert(Cast(), (torch.tensor([False, True]),), backend="fx_importer")
-    assert result.ok
+    result = m2m.convert(Cast(), (torch.tensor([False, True]),))
     names = [op.name for op in result.module.walk()]
     assert "arith.uitofp" in names
     assert "arith.sitofp" not in names

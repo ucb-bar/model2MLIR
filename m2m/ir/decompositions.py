@@ -12,7 +12,9 @@ Ops without decompositions fall back to ``func.call`` (flagged as opaque).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
+import contextvars
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +28,21 @@ from xdsl.dialects.builtin import (
 from xdsl.dialects.linalg import MatmulOp, TransposeOp
 from xdsl.dialects.tensor import EmptyOp
 from xdsl.ir import Operation, SSAValue
+
+_CONV_LOWERINGS = ("auto", "direct", "grouped_direct", "im2col")
+_CONV_LOWERING: contextvars.ContextVar[str] = contextvars.ContextVar("conv_lowering", default="auto")
+
+
+@contextlib.contextmanager
+def conv_lowering(mode: str) -> Iterator[None]:
+    """Select how convolutions are expressed while importing one program."""
+    if mode not in _CONV_LOWERINGS:
+        raise ValueError(f"conv_lowering must be one of {_CONV_LOWERINGS}, got {mode!r}")
+    token = _CONV_LOWERING.set(mode)
+    try:
+        yield
+    finally:
+        _CONV_LOWERING.reset(token)
 
 
 def _storage_transpose(input, init, permutation, result=None):
@@ -84,7 +101,7 @@ class DecompResult:
         pattern_hint: Optional canonical pattern name (e.g. "layer_norm",
             "softmax", "rms_norm", "dequantize_per_channel"). The
             ``FXImporter`` propagates this onto every emitted op as the
-            ``compgen._pattern_hint`` attribute so Phase 2 passes
+            ``prov._pattern_hint`` attribute so Phase 2 passes
             (``raise_special_ops``, ``fuse_dequant_matmul``, etc.) can
             recognize the op's origin without re-detecting.
     """
@@ -134,7 +151,7 @@ def _make_empty(result_type: TensorType) -> EmptyOp:
 
 
 def _attach_region_id(op: Operation, region_id: str) -> None:
-    """Attach a compgen.region_id attribute to an operation."""
+    """Attach a prov.region_id attribute to an operation."""
     op.attributes["prov.region_id"] = StringAttr(region_id)
 
 
@@ -466,14 +483,8 @@ def decompose_linear(
         permutation=perm,
         result=wt_type,
     )
-    # REQ-023: tag the transpose with its own region_id + dispatch_id
-    # so the dispatch graph can resolve the matmul's B operand to a
-    # producer node. Providers that don't want to materialize the
-    # transpose can ignore this region and use the matmul's
-    # ``compgen.transposed_b`` flag instead.
     transpose_rid = _next_region_id("transpose")
     _attach_region_id(transpose, transpose_rid)
-    transpose.attributes["prov.dispatch_id"] = StringAttr(transpose_rid)
     region_ids.append(transpose_rid)
     ops.append(transpose)
 
@@ -488,13 +499,6 @@ def decompose_linear(
     )
     rid = _next_region_id("matmul")
     _attach_region_id(matmul, rid)
-    matmul.attributes["prov.dispatch_id"] = StringAttr(rid)
-    # REQ-023: declare that this matmul's B operand is logically a
-    # transposed weight. Providers that prefer to short-circuit the
-    # transpose op (e.g. emit a B^T kernel kernel directly against
-    # the original weight) can read this flag and skip the
-    # transpose region.
-    matmul.attributes["prov.transposed_b"] = StringAttr("true")
     region_ids.append(rid)
     ops.append(matmul)
 
@@ -790,17 +794,17 @@ def _scalar_to_tensor(scalar: Any, like_type: TensorType) -> tuple[list[Operatio
         pass
 
     # Pack fallback: build the constant in f32 and cast to the target.
-    # Emits an opaque ``func.call @_compgen_cast`` rather than an xDSL
+    # Emits an opaque ``func.call @_m2m_cast_scalar`` rather than an xDSL
     # arith cast, because the linalg-on-tensor cast path would require
     # shape-aware loop nests that we don't have here. The cast call
-    # carries a ``compgen.cast_to`` attribute so downstream passes can
+    # carries a ``prov.cast_to`` attribute so downstream passes can
     # lower it alongside the rest of the opaque fallbacks.
     from xdsl.dialects.func import CallOp
 
     f32_like = TensorType(Float32Type(), like_type.get_shape())
     f32_attr = DenseIntOrFPElementsAttr.from_list(f32_like, [float(scalar)])
     f32_const = ConstantOp(f32_attr, f32_like)
-    cast = CallOp("_compgen_cast_scalar", [f32_const.result], [like_type])
+    cast = CallOp("_m2m_cast_scalar", [f32_const.result], [like_type])
     cast.attributes["prov.cast_to"] = StringAttr(str(elem))
     return [f32_const, cast], cast.res[0]
 
@@ -1306,7 +1310,7 @@ def _opaque_decomp(
     pattern_hint: str | None = None,
 ) -> DecompResult:
     """Shared helper for MVP decompositions that lower to a typed
-    ``func.call @op_name`` carrying a ``compgen.region_id`` and
+    ``func.call @op_name`` carrying a ``prov.region_id`` and
     optional pattern hint. Used for every op below whose full linalg
     body is deferred to the destructive-rewrite wave.
     """
@@ -1799,14 +1803,6 @@ def decompose_native_layer_norm(operands, meta, node_name):
     bias = operands[2] if len(operands) >= 3 and isinstance(operands[2].type, TensorType) else None
     x = operands[0]
     in_shape = _shape_of(x)
-    if meta.get("_emit_named_ops") and in_shape is not None and not any(d < 0 for d in in_shape):
-        from m2m.ir.linalg_ext.ops import LayerNormOp
-        elem = _t_elem(x)
-        axis = len(in_shape) - k  # first normalized dim
-        op = LayerNormOp(x, TensorType(elem, in_shape), weight=weight, bias=bias, eps=float(eps), axis=axis)
-        rid = _next_region_id("layer_norm")
-        _attach_region_id(op, rid)
-        return DecompResult(ops=[op], result=op.results[0], region_ids=[rid], pattern_hint="layer_norm")
     built = build_layer_norm_body(x, weight, bias, eps=eps, k=k)
     if built is None:
         return _opaque_decomp("aten_native_layer_norm", operands, meta, "layer_norm", pattern_hint="layer_norm")
@@ -1902,9 +1898,8 @@ def build_dequantize_body(inp, scales, zps, *, axis, out_shape, out_elem):
 def build_softmax_body(x, *, dim, safe_empty_rows=False):
     """Pure softmax lowering (max/sub/exp/sum/div over ``dim``) on an SSA tensor.
 
-    The single source of truth for softmax: called both by ``decompose_softmax`` (the
-    importer/standard path) and by the high-level expansion pass (linalg_ext.softmax ->
-    standard). ``safe_empty_rows`` is SDPA's zero probability rule for rows whose
+    The single source of truth for softmax, used by ``decompose_softmax`` and the SDPA
+    lowering. ``safe_empty_rows`` is SDPA's zero probability rule for rows whose
     scores are all negative infinity; ordinary softmax retains NaNs there.
     Returns ``(ops, result_ssa)`` or ``None`` if shapes are dynamic."""
     from xdsl.dialects.arith import AddfOp, DivfOp, MaximumfOp, SubfOp
@@ -1980,20 +1975,9 @@ def build_softmax_body(x, *, dim, safe_empty_rows=False):
 
 
 def decompose_softmax(operands, meta, node_name):
-    """aten._softmax(input, dim, _) -> max/sub/exp/sum/div (family: softmax).
-
-    In high-level mode (``meta['_emit_named_ops']``) emits a single ``linalg_ext.softmax``
-    named op instead of the standard body; the expansion pass lowers it back identically."""
+    """aten._softmax(input, dim, _) -> max/sub/exp/sum/div (family: softmax)."""
     x = operands[0]
     in_shape = _shape_of(x)
-    if meta.get("_emit_named_ops") and in_shape is not None and not any(d < 0 for d in in_shape):
-        from m2m.ir.linalg_ext.ops import SoftmaxOp
-        elem = _t_elem(x)
-        dim = int(_fx_arg(meta, 1, -1)) % len(in_shape)
-        op = SoftmaxOp(x, dim, TensorType(elem, in_shape))
-        rid = _next_region_id("softmax")
-        _attach_region_id(op, rid)
-        return DecompResult(ops=[op], result=op.results[0], region_ids=[rid], pattern_hint="softmax")
     built = build_softmax_body(x, dim=_fx_arg(meta, 1, -1))
     if built is None:
         return _opaque_decomp("aten_softmax", operands, meta, "softmax", pattern_hint="softmax")
@@ -2362,14 +2346,6 @@ _IM2COL_MAX_ELEMS_DEFAULT = 64 << 20
 
 
 def _im2col_max_elems() -> int:
-    import os
-
-    raw = os.environ.get("M2M_IM2COL_MAX_ELEMS")
-    if raw:
-        try:
-            return int(raw)
-        except ValueError:
-            pass
     return _IM2COL_MAX_ELEMS_DEFAULT
 
 
@@ -2957,7 +2933,7 @@ def decompose_convolution(operands, meta, node_name):
     - **dilation**: folded into the gather's affine access map.
 
     Falls back to ``_try_direct_conv2d`` when the im2col intermediate would exceed
-    ``M2M_IM2COL_MAX_ELEMS`` elements, and to an opaque ``func.call`` when a shape is dynamic
+    ``_IM2COL_MAX_ELEMS_DEFAULT`` elements, and to an opaque ``func.call`` when a shape is dynamic
     or an argument combination is genuinely unhandled. The path taken is recorded on every
     emitted op as ``prov.conv_path`` so a downstream audit can see whether a conv landed on a
     contraction or not -- never silently.
@@ -3072,14 +3048,7 @@ def decompose_convolution(operands, meta, node_name):
         ops += t_ops
         stride, padding, output_padding = [1, 1], [0, 0], [0, 0]
 
-    import os
-
-    lowering = os.environ.get("M2M_CONV_LOWERING", "auto").strip().lower()
-    if lowering not in {"auto", "direct", "grouped_direct", "im2col"}:
-        raise ValueError(
-            "M2M_CONV_LOWERING must be auto/direct/grouped_direct/im2col, "
-            f"got {lowering!r}"
-        )
+    lowering = _CONV_LOWERING.get()
 
     def _direct():
         m = dict(meta)
@@ -3164,7 +3133,7 @@ def decompose_convolution(operands, meta, node_name):
 #   3. It is exact for any length, with no radix cases to get wrong.
 #
 # The cost is O(n^2) per axis instead of O(n log n). That is a real trade and it is bounded
-# rather than assumed away: above M2M_DFT_MAX_LEN we fail closed to an opaque call instead of
+# rather than assumed away: above _DFT_MAX_LEN_DEFAULT we fail closed to an opaque call instead of
 # emitting a quadratic transform (and a matching quadratic constant) for a long signal.
 # ---------------------------------------------------------------------------
 
@@ -3172,14 +3141,6 @@ _DFT_MAX_LEN_DEFAULT = 64
 
 
 def _dft_max_len() -> int:
-    import os
-
-    raw = os.environ.get("M2M_DFT_MAX_LEN")
-    if raw:
-        try:
-            return int(raw)
-        except ValueError:
-            pass
     return _DFT_MAX_LEN_DEFAULT
 
 
@@ -5026,35 +4987,6 @@ def decompose_to_copy(operands, meta, node_name):
     return _opaque_decomp("aten_to_dtype", operands[:1], meta, "cast", pattern_hint="dtype_cast")
 
 
-def decompose_access_subclass_inner_tensor(operands, meta, node_name):
-    """export.access_subclass_inner_tensor(subclass, name) — extract a named inner tensor
-    (e.g. ``qdata`` i8 weights, ``scale`` f32) from a torchao tensor-subclass weight.
-
-    Older torchao (0.11, forced by torch 2.7.1) leaves this unfolded in the exported graph;
-    newer torchao lifts the inner tensors as plain inputs. The inner tensor is a distinct
-    (elided) weight component, so we materialize a typed value for it (family ``quant_param``).
-    Downstream dtype-cast + matmul (+ the QDQ fold) then lower normally."""
-    val: Any = meta["val"]
-    out_shape = _static_shape(getattr(val, "shape", []))
-    elem = _element_type_from_meta(meta)
-    if any(d < 0 for d in out_shape):
-        return _opaque_decomp("aten_subclass_inner", operands[:1], meta, "quant_param",
-                              pattern_hint="quant_param")
-    op = _make_empty(TensorType(elem, out_shape))
-    rid = _next_region_id("quant_param")
-    _attach_region_id(op, rid)
-    op.attributes["prov.family"] = StringAttr("quantize")
-    # The inner tensor (int_data / scale) is elided here -- record the model attribute path
-    # so a consumer can bind the real quantized data instead of this uninitialized empty.
-    key = meta.get("_quant_inner")
-    import os as _os
-    if _os.environ.get("M2M_DEBUG_QINNER"):
-        print(f"[qinner-decomp] node={node_name} key={key!r} meta_keys={[k for k in meta if k.startswith('_')]}", flush=True)
-    if key:
-        op.attributes["prov.quant_inner"] = StringAttr(str(key))
-    return DecompResult(ops=[op], result=op.results[0], region_ids=[rid], pattern_hint="quant_param")
-
-
 def decompose_square(operands, meta, node_name):
     """aten.square.default(x) -> x * x via linalg.generic (family elementwise)."""
     from xdsl.dialects.arith import MulfOp
@@ -6402,7 +6334,7 @@ def decompose_slice_tensor(operands, meta, node_name):
 
 # ============================================================================
 #  C.2 — TorchAO quantized_decomposed + _weight_int*pack_mm
-# W0.1: lowered to real compgen.quant ops (no more opaque func.call).
+# W0.1: lowered to real quant_ext ops (no more opaque func.call).
 # ============================================================================
 
 
@@ -7676,7 +7608,6 @@ DECOMPOSITION_TABLE.update(
         "aten.index_put_.default": decompose_index_put,
         "aten._index_put_impl.default": decompose_index_put,
         # torchao tensor-subclass inner-tensor access (older torchao export)
-        "export.access_subclass_inner_tensor.default": decompose_access_subclass_inner_tensor,
         # true-quantized (non-QDQ) integer ops
         "aten._int_mm.default": decompose_int_mm,
         "aten.amin.default": _make_amin_amax(is_min=True),

@@ -6,7 +6,7 @@ from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
 import m2m
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report, set_conv_lowering
 from m2m.ir.decompositions import decompose_convolution
 
 
@@ -41,8 +41,8 @@ def test_singleton_convolution_args_lower(
     monkeypatch, rank, lowering, stride, padding, dilation
 ):
     """Use ATen's accepted int[] spelling without export normalizing it away."""
-    monkeypatch.setenv("M2M_CONV_LOWERING", lowering)
-    monkeypatch.setenv("M2M_IM2COL_MAX_ELEMS", "1000000")
+    set_conv_lowering(monkeypatch, lowering)
+    set_conv_lowering(monkeypatch, im2col_max_elems=1000000)
     spatial_shape = (11,) if rank == 3 else (11, 13)
     x = torch.randn(1, 2, *spatial_shape)
     weight = torch.randn(3, 2, *([3] * (rank - 2)))
@@ -75,14 +75,13 @@ def test_singleton_convolution_args_lower(
 @pytest.mark.parametrize("lowering", ["im2col", "direct"])
 def test_string_padding_capture_lowers_convolution(monkeypatch, padding, lowering):
     """Cover the public capture that can produce singleton padding=[0]."""
-    monkeypatch.setenv("M2M_CONV_LOWERING", lowering)
-    monkeypatch.setenv("M2M_IM2COL_MAX_ELEMS", "1000000")
+    set_conv_lowering(monkeypatch, lowering)
+    set_conv_lowering(monkeypatch, im2col_max_elems=1000000)
     model = torch.nn.Conv2d(2, 3, 3, padding=padding).eval()
     x = torch.randn(1, 2, 11, 13)
     with torch.no_grad():
         expected = model(x)
-    converted = m2m.convert(model, (x,), backend="fx_importer")
-    assert converted.ok, converted.diagnostics
+    converted = m2m.convert(model, (x,))
     assert converted.module is not None
     assert opaque_report(converted.mlir_text) == {}
     _assert_lowered_convolution(converted.module, expected, lowering)

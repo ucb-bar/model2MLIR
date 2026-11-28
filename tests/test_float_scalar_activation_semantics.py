@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from test_activation_boundary_semantics import Activation, native_activation
+from tests.test_activation_boundary_semantics import Activation, native_activation
 
 
 def scalar_bounds():

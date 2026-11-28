@@ -5,7 +5,7 @@ import pytest
 import torch
 
 import m2m
-from test_activation_boundary_semantics import native_activation
+from tests.test_activation_boundary_semantics import native_activation
 
 
 class Saturation(torch.nn.Module):
@@ -28,8 +28,7 @@ def test_complete_native_signed_saturation_endpoints(tmp_path, dtype, optimizati
 
 
 def test_signed_minmax_scalar_vocabulary_and_float_path():
-    converted = m2m.convert(Saturation(), (torch.zeros(2, 3, dtype=torch.int32),),
-                            backend='fx_importer')
+    converted = m2m.convert(Saturation(), (torch.zeros(2, 3, dtype=torch.int32),))
     converted.module.verify()
     names = [op.name for op in converted.module.walk()]
     assert names.count('arith.cmpi') == 2
@@ -41,8 +40,7 @@ def test_signed_minmax_scalar_vocabulary_and_float_path():
         def forward(self, a, b):
             return torch.minimum(torch.maximum(a, b), b)
 
-    floating = m2m.convert(Floating(), (torch.zeros(2, 3), torch.ones(2, 3)),
-                           backend='fx_importer')
+    floating = m2m.convert(Floating(), (torch.zeros(2, 3), torch.ones(2, 3)))
     floating.module.verify()
     names = [op.name for op in floating.module.walk()]
     assert 'arith.maximumf' in names and 'arith.minimumf' in names

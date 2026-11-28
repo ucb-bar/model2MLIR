@@ -3,7 +3,7 @@
 xDSL's builtin dialect does not ship Float8 types. MLIR upstream does
 (``Float8E4M3FNType``, ``Float8E5M2Type``) and TorchAO / PyTorch both
 produce tensors typed as ``torch.float8_e4m3fn`` or ``torch.float8_e5m2``.
-Until xDSL gains these natively, CompGen ships its own implementations
+Until xDSL gains these natively, model2MLIR ships its own implementations
 that mirror MLIR's semantics so that a future MLIR round-trip works and
 so that Phase-2 numerics passes (``set_numerics_policy``,
 ``demote_contraction_inputs``) can see FP8 as a real type rather than
