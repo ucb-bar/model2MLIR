@@ -87,16 +87,20 @@ def _is_int8_conversion(node: Any) -> bool:
             and getattr(getattr(source, "meta", {}).get("val"), "is_floating_point", lambda: False)())
 
 
-def _conversion_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """The module's outputs and the value of every float -> int8 conversion, in graph order.
+def _conversion_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.ndarray], list[np.ndarray], list[float]]:
+    """The module's outputs, the value of every float -> int8 conversion in graph order, and
+    each conversion's grid refinement (1, or 128**j for the j-th finer plane of an operand).
 
     Each conversion node is tagged ``custom["m2m_int8_conversion"] = k``; export keeps the
     tag and the importer stamps it on the MLIR op as ``prov.int8_conversion``.
     """
     marked: dict[str, int] = {}
+    refinement: list[float] = []
     for node in module.graph.nodes:
         if _is_int8_conversion(node):
-            node.meta.setdefault("custom", {})["m2m_int8_conversion"] = marked[node.name] = len(marked)
+            custom = node.meta.setdefault("custom", {})
+            custom["m2m_int8_conversion"] = marked[node.name] = len(marked)
+            refinement.append(float(custom.get("m2m_int8_refinement", 1.0)))
     recorded: list[np.ndarray | None] = [None] * len(marked)
 
     class Recorder(torch.fx.Interpreter):
@@ -108,7 +112,7 @@ def _conversion_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.n
 
     with torch.no_grad():
         outputs = Recorder(module).run(*inputs)
-    return _outputs(outputs), recorded
+    return _outputs(outputs), recorded, refinement
 
 
 def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray] | None]:
@@ -136,7 +140,7 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     integer.graph.eliminate_dead_code()
     integer.recompile()
     drop_unused_graph_state(integer)
-    golden, conversion_goldens = _conversion_outputs(integer, program.inputs)
+    golden, conversion_goldens, refinement = _conversion_outputs(integer, program.inputs)
     expected = _outputs(reference.output)
     match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))
     record = {**stats, "integerized": receipt["quantized_contractions_integerized"],
@@ -146,6 +150,7 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     if not match:
         raise CaptureError(f"{program.name}: integerized outputs differ from the integer reference")
     record["int8_conversions"] = len(conversion_goldens)
+    record["int8_conversion_refinement"] = refinement
     return integer, record, golden, conversion_goldens
 
 

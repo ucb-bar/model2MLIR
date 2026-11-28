@@ -249,6 +249,16 @@ def _digit_planes(emit: Emitter, value: Any, scale: Any, *, low: int, high: int,
     return out
 
 
+def _refined(node: Any, refinement: float) -> Any:
+    """Mark an int8 plane cast with how much finer its grid is than its operand's first plane.
+
+    A one-ulp upstream difference moves a plane on a grid ``refinement`` times finer by
+    that many times more codes; a consumer judging rounding ties scales its tolerance by it.
+    """
+    node.meta.setdefault("custom", {})["m2m_int8_refinement"] = float(refinement)
+    return node
+
+
 def _residual_planes(emit: Emitter, value: Any, scale: Any, *, low: int, high: int, digits: int) -> list:
     """Progressively finer static grids, each an int8 round-and-clamp of the last plane's residual."""
     aten = _aten()
@@ -258,7 +268,7 @@ def _residual_planes(emit: Emitter, value: Any, scale: Any, *, low: int, high: i
         weight = float(base**-index)
         step = scale if index == 0 else emit(aten.mul.Tensor, scale, weight)
         grid = emit(aten.clamp.default, emit(aten.round.default, emit(aten.div.Tensor, residual, step)), -qmax, qmax)
-        out.append((emit(aten._to_copy.default, grid, dtype=emit.torch.int8), weight))
+        out.append((_refined(emit(aten._to_copy.default, grid, dtype=emit.torch.int8), base**index), weight))
         if index + 1 < digits:
             residual = emit(aten.sub.Tensor, residual, emit(aten.mul.Tensor, grid, step))
     return out
@@ -309,7 +319,7 @@ def rewrite(graph_module: Any, node: Any, site: dict, stats: dict, *, low: int, 
             steps = float(qmax * (qmax + 1) ** index)  # plane j has the fixed scale 1 / steps
             grid = emit(aten.clamp.default, emit(aten.round.default, emit(aten.mul.Tensor, residual, steps)),
                         -qmax, qmax)
-            lhs_planes.append((emit(aten._to_copy.default, grid, dtype=torch.int8),
+            lhs_planes.append((_refined(emit(aten._to_copy.default, grid, dtype=torch.int8), (qmax + 1) ** index),
                                torch.ones_like(rhs_scale) / steps))
             if index + 1 < site["planes"]:
                 residual = emit(aten.sub.Tensor, residual, emit(aten.div.Tensor, grid, steps))

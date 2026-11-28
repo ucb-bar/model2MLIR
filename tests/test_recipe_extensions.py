@@ -108,7 +108,8 @@ def test_static_heads_rewrite_attention_into_integer_planes(name, qk_planes, pv_
     scales = [k for k, _ in quantized.named_buffers() if k.startswith("_static_scale_")]
     assert scales and all(v.shape[-3] == 2 for k, v in quantized.named_buffers() if k.endswith("_rhs"))
     integer, receipt = integerized(quantized, inputs, stats["annotated"]["contraction"])
-    golden, conversions = _conversion_outputs(integer, inputs)
+    golden, conversions, refinement = _conversion_outputs(integer, inputs)
+    assert sorted(set(refinement)) == [1.0, 128.0]  # second planes are 128x finer
     quantizes = sum(1 for n in integer.graph.nodes if n.target == qd.quantize_per_tensor.default)
     assert len(conversions) == quantizes + sum(sum(s["planes"]) for s in heads["sites"])
     result = m2m.convert(integer, inputs)
