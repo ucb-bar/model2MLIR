@@ -7099,9 +7099,11 @@ def _float_clamp_bound(value, bound, out_elem, *, lower):
     from xdsl.dialects.arith import CmpfOp, ConstantOp, SelectOp, SIToFPOp
     from xdsl.dialects.builtin import Float32Type, FloatAttr, IntegerAttr, i64
 
-    if type(bound) is int and isinstance(out_elem, Float32Type) and -(1 << 63) <= bound < (1 << 63):
+    if (type(bound) is int and isinstance(out_elem, Float32Type) and abs(bound) > (1 << 24)
+            and -(1 << 63) <= bound < (1 << 63)):
         # Preserve the original signed scalar until its single storage conversion.
-        # Python int -> binary64 -> binary32 can round a near-midpoint bound twice.
+        # Python int -> binary64 -> binary32 can round a near-midpoint bound twice;
+        # integers up to 2**24 are exact in binary32 and need no conversion.
         constant = ConstantOp(IntegerAttr(bound, i64), i64)
         converted = SIToFPOp(constant.result, out_elem)
         ops, limit = [constant, converted], converted.result
