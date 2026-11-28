@@ -1,4 +1,0 @@
-venv = "/scratch/agustin/projects/model2MLIR/.venv"
-python = "3.12"
-deps = ["timm"]
-upstream = "/scratch/agustin/projects/SpectFormers"
