@@ -72,3 +72,30 @@ def test_tiny_llama_mlp_padding_changes_shapes_not_outputs():
     layers = padded.module.lm.model.layers
     assert [layer.mlp.gate_proj.out_features for layer in layers] == [6096, 5728]
     assert [layer.mlp.down_proj.in_features for layer in layers] == [6096, 5728]
+
+
+MERLIN_RECIPES = {"tiny_llama": ('programs=["prefill","decode"]', "merlin_tiny_llama.json"),
+                  "smolvla": ('programs=["prefix_encode","flow_denoise","action_decode"]', "merlin_smolvla.json")}
+
+
+@pytest.mark.parametrize("workload", sorted(MERLIN_RECIPES))
+def test_session_with_merlin_recipe_integerizes_attention(workload, tmp_path):
+    """The previous pipeline's own recipes, with their extensions dropped, keep attention integer."""
+    if importlib.util.find_spec(REQUIRES[workload]) is None:
+        pytest.skip(f"{workload} needs {REQUIRES[workload]}")
+    pytest.importorskip("torchao")
+    from pathlib import Path
+
+    session, name = MERLIN_RECIPES[workload]
+    recipe = json.loads((Path(__file__).parent.parent / "fixtures" / "recipes" / name).read_text())
+    recipe.setdefault("framework_capture_policy", {})["calibration_count"] = 8  # fast; the count is a recipe input
+    bundle = capture(workload, format="int8", out=tmp_path / "bundle", recipe=recipe, drop_extensions=True,
+                     overrides=[session])
+    manifest = validate_bundle(bundle)
+    assert "dynamic" in manifest["quantization"]["recipe"]["dropped"]
+    quantized = [p for p in manifest["programs"] if p["quantization"]["annotated"]]
+    assert quantized and all(p["quantization"]["annotated"].get("matmul", 0) > 0 for p in quantized)
+    for program in quantized:
+        record = program["quantization"]
+        assert record["integer_reference"]["status"] == "match"
+        assert program["census"]["integer_contractions"] == record["integer_contractions"] > record["integerized"]
