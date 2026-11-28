@@ -5001,11 +5001,6 @@ def decompose_square(operands, meta, node_name):
     return _opaque_decomp("aten_square", operands[:1], meta, "elementwise", pattern_hint="square")
 
 
-def decompose_where_self(operands, meta, node_name):
-    """aten.where.self(condition, x, y) — elementwise selection."""
-    return _opaque_decomp("aten_where", operands[:3], meta, "select", pattern_hint="where")
-
-
 def decompose_scalar_tensor(operands, meta, node_name):
     """aten.scalar_tensor.default(value, ...) — 0-rank constant fill."""
     return _opaque_decomp("aten_scalar_tensor", [], meta, "fill", pattern_hint="fill")
@@ -5222,11 +5217,6 @@ def decompose_reciprocal(operands, meta, node_name):
     if real is not None:
         return real
     return _opaque_decomp("aten_reciprocal", operands[:1], meta, "elementwise", pattern_hint="reciprocal")
-
-
-def decompose_logical_not(operands, meta, node_name):
-    """aten.logical_not.default — pointwise boolean NOT."""
-    return _opaque_decomp("aten_logical_not", operands[:1], meta, "logical", pattern_hint="logical_not")
 
 
 def decompose_bitwise_and(operands, meta, node_name):
