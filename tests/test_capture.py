@@ -53,6 +53,9 @@ def test_int8_bundle_has_integer_contractions_and_exact_reference(bundles):
     assert record["integer_reference"]["status"] == "match"
     assert record["agreement"]["cosine"] > 0.99
     assert record["quantize_goldens"] == program["census"]["quantize_ops"] > 0
+    timing = manifest["timing"]
+    assert timing["build_s"] >= 0 and all(timing["forward"][k] >= 0 for k in
+                                          ("reference_and_quantize_s", "convert_s", "write_s"))
     recipe = json.loads((bundles["int8"] / "recipe.json").read_text())
     assert recipe["schema"] == "m2m.quant_recipe.v1"
     module = parse_module((bundles["int8"] / program["dir"] / "model.mlir").read_text())

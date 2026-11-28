@@ -10,6 +10,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -166,8 +167,12 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    programs, bindings, goldens = [], [], {}
-    for program in workload.build(seed=seed):
+    programs, bindings, goldens, timing = [], [], {}, {}
+    started = time.perf_counter()
+    built = workload.build(seed=seed)
+    timing["build_s"] = round(time.perf_counter() - started, 3)
+    for program in built:
+        clock = time.perf_counter()
         _bind_inputs(program, goldens)
         bindings += [{"from": {"program": source, "result": result}, "to": {"program": program.name, "input": index}}
                      for index, (source, result) in sorted(program.bindings.items())]
@@ -179,7 +184,9 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
             if quantized is not None:
                 module, golden, reference = quantized, quantized_golden, float_outputs
                 record["agreement"] = _agreement(golden, float_outputs)
+        quantized_at = time.perf_counter()
         result = convert(module, program.inputs, conv_lowering=conv_lowering)
+        converted_at = time.perf_counter()
         if result.opaque_calls and not allow_opaque:
             raise CaptureError(f"{program.name}: ops left as opaque calls: {result.opaque_calls}")
         program_census = census(result.module)
@@ -193,6 +200,9 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                               arguments=result.arguments, outputs=golden, reference_fp32=reference,
                               quantize_goldens=quantize_goldens)
         goldens[program.name] = golden
+        timing[program.name] = {"reference_and_quantize_s": round(quantized_at - clock, 3),
+                                "convert_s": round(converted_at - quantized_at, 3),
+                                "write_s": round(time.perf_counter() - converted_at, 3)}
         programs.append({"name": program.name, "dir": f"programs/{program.name}", **entry,
                          "aten_ops": result.aten_ops,
                          "census": {k: v for k, v in program_census.items()
@@ -216,6 +226,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                "quant_dialect": "quant_ext (m2m.ir.quant)" if loaded_recipe else None},
         "programs": programs,
         "bindings": bindings,
+        "timing": timing,
     })
     validate_bundle(staging, allow_opaque=allow_opaque)
     staging.rename(out)

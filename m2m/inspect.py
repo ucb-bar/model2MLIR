@@ -200,6 +200,11 @@ def _report(bundle: dict[str, Any], programs: dict[str, Any]) -> str:
                 f"- recipe `{quantization['recipe']['schema']}` sha256 `{quantization['recipe']['sha256'][:16]}`"
                 + (f", dropped {quantization['recipe']['dropped']}" if quantization["recipe"].get("dropped") else ""),
                 ""]
+    if timing := bundle.get("timing"):
+        rows = [(name, *(timing[name].get(k, "-") for k in ("reference_and_quantize_s", "convert_s", "write_s")))
+                for name in programs if name in timing]
+        out += ["## Capture time (seconds)", "", f"Building the workload took {timing.get('build_s')} s.", "",
+                _table(rows, ("program", "reference + quantize", "convert", "write")), ""]
     for name, entry in programs.items():
         c = entry["census"]
         out += [f"## Program `{name}`", "",

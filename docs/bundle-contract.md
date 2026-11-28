@@ -33,6 +33,7 @@ complete interface between the two: a consumer never imports `m2m`.
 | `ir` | `level` `"linalg-on-tensors"`, `form` `"generic"`, `quant_dialect` |
 | `programs[]` | one entry per program, in execution order (below) |
 | `bindings[]` | data flow between programs (below); empty for a single program |
+| `timing` | capture wall time in seconds: `build_s`, and per program `reference_and_quantize_s`, `convert_s`, `write_s` |
 
 Each `programs[]` entry:
 
