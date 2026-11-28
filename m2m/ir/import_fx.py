@@ -41,6 +41,7 @@ def _canonicalize_fx_target_str(s: str) -> str:
     """
     return _HEX_ADDR_RE.sub(">", s)
 from xdsl.dialects.builtin import (
+    ArrayAttr,
     BFloat16Type,
     FlatSymbolRefAttr,
     Float16Type,
@@ -185,6 +186,8 @@ def _forward_fx_meta(
         # provenance: trace each op back to its PyTorch origin (the source aten op) and the
         # original torch dtype before any coercion (e.g. fp8 -> f32). Lets downstream/merlin
         # recover "what this represents in PyTorch" and the true low-precision dtype.
+        if sites := fx_meta.get("_original_sites"):
+            op.attributes["prov.original_sites"] = ArrayAttr([StringAttr(site) for site in sites])
         aten = fx_meta.get("_aten_target")
         if aten and "prov.aten" not in op.attributes:
             op.attributes["prov.aten"] = StringAttr(str(aten))

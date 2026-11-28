@@ -26,7 +26,7 @@ from m2m.bundle import to_numpy, validate_bundle, write_manifest, write_program
 from m2m.inspect import census
 from m2m.workload import Workload, load_workload
 
-FORMATS = ("fp32", "int8")
+FORMATS = ("fp32", "int8", "as_authored")
 
 
 class CaptureError(RuntimeError):
@@ -216,7 +216,13 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         with torch.no_grad():
             float_outputs = _outputs(program.module(*program.inputs))
         module, record, golden, reference, conversion_goldens = program.module, None, float_outputs, None, None
+        framework_sites = None
         if loaded_recipe is not None:
+            from m2m.coverage import original_sites
+            from m2m.export import export_module, is_exported_program
+            original = module if is_exported_program(module) else export_module(module, program.inputs)
+            framework_sites = list(original_sites(original).values())
+            del original
             quantized, record, quantized_golden, conversion_goldens = _quantize(program, loaded_recipe)
             if quantized is not None:
                 module, golden, reference = quantized, quantized_golden, float_outputs
@@ -241,7 +247,8 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                                 "convert_s": round(converted_at - quantized_at, 3),
                                 "write_s": round(time.perf_counter() - converted_at, 3)}
         programs.append({"name": program.name, "dir": f"programs/{program.name}", **entry,
-                         "aten_ops": result.aten_ops,
+                         "aten_ops": result.aten_ops, "original_aten_sites": result.original_aten_sites if framework_sites is None else framework_sites,
+                         "deployed_aten_sites": result.original_aten_sites,
                          "census": {k: v for k, v in program_census.items()
                                     if k in ("ops", "integer_contractions", "float_contractions",
                                              "quantize_ops", "int8_conversions", "opaque_calls")},
@@ -255,7 +262,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                                    "sha256": loaded_recipe.sha256}}
     write_manifest(staging, {
         "m2m": {"version": __version__, "git_commit": _git_commit()},
-        "environment": {"packages": _environment(workload), "cpu_capability": capability,
+        "environment": {"torch_build": str(torch.__version__), "packages": _environment(workload), "cpu_capability": capability,
                         "threads": torch.get_num_threads()},
         "workload": {"name": workload.name, "seed": seed, "params": dict(workload.params),
                      "config_sha256": hashlib.sha256(config_text).hexdigest()},

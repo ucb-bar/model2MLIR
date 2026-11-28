@@ -17,6 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+coverage = ["expecttest==0.3.0"]
 quant = ["torchao>=0.15,<0.18"]
 dev = ["pytest"]
 

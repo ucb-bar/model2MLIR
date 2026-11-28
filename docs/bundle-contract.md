@@ -28,7 +28,7 @@ complete interface between the two: a consumer never imports `m2m`.
 | `m2m` | `version`, `git_commit` (`-dirty` when `m2m/` had local changes) |
 | `environment` | `packages`: versions of torch, torchao, xdsl, numpy and the workload's requirements; `cpu_capability`: the ATen CPU kernel set the capture ran with (`ATEN_CPU_CAPABILITY`, from the workload's `[environment]`); `threads`: 1 |
 | `workload` | `name`, `seed`, resolved `params`, `config_sha256` of the source `workload.toml` |
-| `format` | `"fp32"` or `"int8"` |
+| `format` | `"fp32"`, `"int8"` or `"as_authored"` |
 | `quantization` | int8: `recipe` = `{path, schema, sha256}`; fp32: `null` |
 | `ir` | `level` `"linalg-on-tensors"`, `form` `"generic"`, `quant_dialect` |
 | `programs[]` | one entry per program, in execution order (below) |
@@ -114,3 +114,9 @@ Families: `arg_reduce`, `attention`, `bitwise`, `cast`, `compare`, `concat`,
 `minmax`, `normalization`, `pool`, `quantize`, `reduce`, `resize`, `scan`, `search`,
 `select`, `spectral`. A consumer may use them to group ops; the op itself remains the
 semantics.
+
+The additive `as_authored` format captures the supplied PyTorch program without calibration, including explicit integer and mixed-precision arithmetic. Merlin checks the tensor types and the product count against the producer census. An `int8` capture continues to use its quantizer receipt.
+
+New programs carry `original_aten_sites` from the exported framework graph and `deployed_aten_sites` from the graph passed to conversion. Each site includes the overload and operand signatures. A deployed site's `decomposed_nodes` and the emitted `prov.original_sites` attribute use FX decomposition ancestry. A PT2E rewrite produces a new graph, so site names across the quantizer boundary have separate identities. Older bundles can still be prepared. Producing original-site coverage requires a capture with these records.
+
+`m2m coverage [BUNDLE ...]` writes the installed ATen registry, capture digests and observed call sites as JSON. With the `coverage` extra installed, `m2m probe-aten mm addmm bmm --limit 2 --out SAMPLES` exports upstream PyTorch OpInfo examples and records failed and opaque conversions alongside successes.

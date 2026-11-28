@@ -1346,13 +1346,30 @@ def _matmul_opmath_inputs(a, b, elem):
     return [], a, b, elem
 
 
+def _integer_product_input(value):
+    """Recover an exact elementwise extension to express operand promotion inside the dot."""
+    from xdsl.ir.affine import AffineMap
+    owner = value.owner
+    if (getattr(owner, "name", None) != "linalg.generic" or len(owner.inputs) != 1
+            or len(owner.outputs) != 1 or any(i.data.value != "parallel" for i in owner.iterator_types)
+            or any(m.data != AffineMap.identity(len(value.type.get_shape())) for m in owner.indexing_maps)):
+        return value, None
+    block = owner.body.block
+    body = list(block.ops)
+    if (len(body) == 2 and body[0].name in {"arith.extsi", "arith.extui"}
+            and body[0].operands[0] is block.args[0] and body[1].name == "linalg.yield"
+            and body[1].operands[0] is body[0].results[0]):
+        return owner.inputs[0], type(body[0])
+    return value, None
+
+
 def _batched_matmul(a, b, *, batch_rank, transpose_b, out_shape, elem):
     """N-D batched matmul as a single linalg.generic contraction (family matmul).
 
     a: [*batch, M, K]; b: [*batch, K, N] (or [*batch, N, K] if transpose_b).
     out: [*batch, M, N]. Returns (ops, result_ssa)."""
-    from xdsl.dialects.arith import AddfOp, ConstantOp, MulfOp
-    from xdsl.dialects.builtin import AffineMapAttr, FloatAttr
+    from xdsl.dialects.arith import AddfOp, AddiOp, ConstantOp, MulfOp, MuliOp
+    from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, IntegerAttr, IntegerType
     from xdsl.dialects.linalg import GenericOp, IteratorType, IteratorTypeAttr, YieldOp
     from xdsl.dialects.tensor import SplatOp
     from xdsl.ir import Block, Region
@@ -1370,11 +1387,23 @@ def _batched_matmul(a, b, *, batch_rank, transpose_b, out_shape, elem):
         else AffineMap(ndim, 0, (*batch, D(k), D(n)))
     o_map = AffineMap(ndim, 0, (*batch, D(m), D(n)))
     rt = TensorType(elem, out_shape)
-    zero = ConstantOp(FloatAttr(0.0, elem), elem)
+    integer = isinstance(elem, IntegerType)
+    zero = ConstantOp(IntegerAttr(0, elem) if integer else FloatAttr(0.0, elem), elem)
     init = SplatOp(zero.result, [], rt)
-    blk = Block(arg_types=[elem, elem, elem])
-    prod = MulfOp(blk.args[0], blk.args[1])
-    acc = AddfOp(blk.args[2], prod.results[0])
+    a, extend_a = _integer_product_input(a) if integer else (a, None)
+    b, extend_b = _integer_product_input(b) if integer else (b, None)
+    blk = Block(arg_types=[_t_elem(a), _t_elem(b), elem])
+    lhs, rhs, acc_in = blk.args
+    if extend_a:
+        ext = extend_a(lhs, elem)
+        blk.add_op(ext)
+        lhs = ext.results[0]
+    if extend_b:
+        ext = extend_b(rhs, elem)
+        blk.add_op(ext)
+        rhs = ext.results[0]
+    prod = (MuliOp if integer else MulfOp)(lhs, rhs)
+    acc = (AddiOp if integer else AddfOp)(acc_in, prod.results[0])
     blk.add_op(prod); blk.add_op(acc); blk.add_op(YieldOp(acc.results[0]))
     par, red = IteratorType.PARALLEL, IteratorType.REDUCTION
     gen = GenericOp(
@@ -3171,6 +3200,9 @@ def _matmul_2d(a, b, m: int, n: int, elem: Any):
 
 
 def _matmul_opmath_2d(a, b, m: int, n: int, elem: Any):
+    from xdsl.dialects.builtin import IntegerType
+    if isinstance(elem, IntegerType):
+        return _batched_matmul(a, b, batch_rank=0, transpose_b=False, out_shape=[m,n], elem=elem)
     result_elem = elem
     prefix, a, b, elem = _matmul_opmath_inputs(a, b, elem)
     body, result = _matmul_2d(a, b, m, n, elem)

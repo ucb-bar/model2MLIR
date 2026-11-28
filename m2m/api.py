@@ -47,6 +47,7 @@ class ConversionResult:
     aten_ops: dict[str, int]
     opaque_calls: dict[str, int]
     diagnostics: list[str] = field(default_factory=list)
+    original_aten_sites: list[dict] = field(default_factory=list)
 
 
 def _arguments(exported: Any, example_inputs: tuple[Any, ...]) -> list[Argument]:
@@ -105,7 +106,12 @@ def convert(
     from m2m.ir import decompositions
     from m2m.ir.import_fx import FXImporter
 
-    exported = prepare_program(model, tuple(example_inputs))
+    from m2m.coverage import original_sites, trace_sites
+    from m2m.export import export_module, is_exported_program
+    original = model if is_exported_program(model) else export_module(model, tuple(example_inputs))
+    sites = original_sites(original)
+    exported = prepare_program(original, tuple(example_inputs))
+    provenance = trace_sites(exported, sites)
     importer = FXImporter(func_name=func_name)
     selection = (decompositions.conv_lowering(conv_lowering) if conv_lowering is not None
                  else contextlib.nullcontext())
@@ -121,6 +127,7 @@ def convert(
         exported_program=exported,
         arguments=_arguments(exported, tuple(example_inputs)),
         aten_ops=_aten_ops(exported),
+        original_aten_sites=provenance,
         opaque_calls=opaque_calls(module),
         diagnostics=[d.message for d in importer.diagnostics if d.level == "warning"],
     )

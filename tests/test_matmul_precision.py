@@ -129,6 +129,15 @@ def _descriptor(a):
 @pytest.mark.parametrize("form", ["rank2", "mm", "bmm", "batched", "broadcast"])
 @pytest.mark.parametrize("pattern", ["long", "products", "empty"])
 def test_native_long_reduction_matches_torch(tmp_path, form, dtype, elem, pattern):
+    module, expected = _module(form, dtype, elem, native=True, pattern=pattern)
+    arrays = [
+        np.ascontiguousarray(x.float().numpy()) for x in _inputs(form, dtype, pattern)
+    ] + [np.full(tuple(expected.shape), np.nan, dtype=np.float32)]
+    _execute(tmp_path, module, arrays)
+    np.testing.assert_array_equal(arrays[-1], expected.float().numpy())
+
+
+def _execute(tmp_path, module, arrays):
     translate = os.environ.get("MERLIN_MLIR_TRANSLATE") or shutil.which(
         "mlir-translate"
     )
@@ -138,7 +147,6 @@ def test_native_long_reduction_matches_torch(tmp_path, form, dtype, elem, patter
     opt = str(Path(translate).with_name("mlir-opt"))
     if not shutil.which(opt):
         pytest.skip("native matmul tests require mlir-opt")
-    module, expected = _module(form, dtype, elem, native=True, pattern=pattern)
     src = tmp_path / "model.mlir"
     low = tmp_path / "llvm.mlir"
     ll = tmp_path / "model.ll"
@@ -167,12 +175,31 @@ def test_native_long_reduction_matches_torch(tmp_path, form, dtype, elem, patter
     entry = library._mlir_ciface_forward
     entry.argtypes = [ctypes.c_void_p] * 3
     entry.restype = None
-    arrays = [
-        np.ascontiguousarray(x.float().numpy()) for x in _inputs(form, dtype, pattern)
-    ] + [np.full(tuple(expected.shape), np.nan, dtype=np.float32)]
     desc = [_descriptor(a) for a in arrays]
     entry(*(ctypes.byref(d) for d in desc))
-    np.testing.assert_array_equal(arrays[-1], expected.float().numpy())
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_widened_integer_product(tmp_path, batched):
+    from m2m import convert
+
+    class Widened(torch.nn.Module):
+        def forward(self, a, b):
+            mul = torch.bmm if batched else torch.mm
+            return mul(a.to(torch.int32), b.to(torch.int32))
+
+    lhs = torch.tensor([[-128, 127, 1], [0, -1, 127]], dtype=torch.int8)
+    rhs = lhs.T.contiguous()
+    if batched:
+        lhs, rhs = torch.stack((lhs, lhs.flip([0]))), torch.stack((rhs, rhs.flip([1])))
+    expected = Widened()(lhs, rhs)
+    module = convert(Widened(), (lhs, rhs)).module
+    module.verify()
+    function = next(op for op in module.ops if op.name == "func.func")
+    function.attributes["llvm.emit_c_interface"] = builtin.UnitAttr()
+    arrays = [lhs.numpy(), rhs.numpy(), np.zeros_like(expected.numpy())]
+    _execute(tmp_path, module, arrays)
+    np.testing.assert_array_equal(arrays[-1], expected.numpy())
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])

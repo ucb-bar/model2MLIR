@@ -38,6 +38,21 @@ def _inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _probe(args):
+    import torch
+    from m2m.op_samples import probe
+    probe(args.operators, getattr(torch, args.dtype), args.limit, args.out)
+    print(args.out / "samples.json")
+    return 0
+
+
+def _coverage(args):
+    import json
+    from m2m.coverage import report
+    print(json.dumps(report(args.bundles), indent=2))
+    return 0
+
+
 def _env(args: argparse.Namespace) -> int:
     """Create a virtual environment with this package and a workload's requirements."""
     from m2m.workload import load_workload
@@ -64,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
 
     capture = commands.add_parser("capture", help="capture a workload into an m2m.bundle.v1 bundle")
     capture.add_argument("workload", help="workload name under workloads/ or a directory")
-    capture.add_argument("--format", choices=("fp32", "int8"), required=True)
+    capture.add_argument("--format", choices=("fp32", "int8", "as_authored"), required=True)
     capture.add_argument("--out", required=True, type=Path)
     capture.add_argument("--recipe", help="quant_recipe_v1 JSON (int8; default: static W8A8)")
     capture.add_argument("--seed", type=int)
@@ -76,6 +91,16 @@ def main(argv: list[str] | None = None) -> int:
     capture.add_argument("--inspect", action="store_true", help="also write <out>/inspect/")
     capture.add_argument("--baseline", type=Path, help="with --inspect: bundle or .mlir to diff against")
     capture.set_defaults(run=_capture)
+
+    probe = commands.add_parser("probe-aten", help="convert upstream OpInfo samples into MLIR")
+    probe.add_argument("operators", nargs="+", help="upstream OpInfo names")
+    probe.add_argument("--dtype", choices=["int8", "int32", "float32"], default="float32")
+    probe.add_argument("--limit", type=int, default=4)
+    probe.add_argument("--out", required=True, type=Path)
+    probe.set_defaults(run=_probe)
+    coverage = commands.add_parser("coverage", help="inventory ATen overloads and original capture sites")
+    coverage.add_argument("bundles", nargs="*", type=Path)
+    coverage.set_defaults(run=_coverage)
 
     inspect = commands.add_parser("inspect", help="census, snippets and REPORT.md for a bundle")
     inspect.add_argument("bundle", type=Path)
