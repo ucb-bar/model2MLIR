@@ -6,6 +6,7 @@ failed export is never replaced by a different program.
 
 from __future__ import annotations
 
+import operator
 from typing import Any
 
 import torch
@@ -70,6 +71,77 @@ def _drop_submodule_call_signatures(exported: Any) -> None:
         exported._module_call_graph = root
 
 
+_SIZE_CHECKS = {torch.ops.aten.sym_size.int, torch.ops.aten.sym_constrain_range_for_size.default,
+                torch.ops.aten._assert_scalar.default, operator.ge, operator.le, operator.gt, operator.lt,
+                operator.eq}
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """``a`` and ``b`` are one value: the same node, or one non-mutating op on the same values."""
+    if a is b:
+        return True
+    if isinstance(a, (list, tuple)):
+        return isinstance(b, (list, tuple)) and len(a) == len(b) and all(map(_same_value, a, b))
+    if not (isinstance(a, torch.fx.Node) and isinstance(b, torch.fx.Node)):
+        return type(a) is type(b) and a == b
+    return (a.op == b.op == "call_function" and a.target is b.target
+            and isinstance(a.target, torch._ops.OpOverload) and not a.target._schema.is_mutable
+            and a.kwargs == b.kwargs and _same_value(list(a.args), list(b.args)))
+
+
+def _size_check_closure(node: Any) -> list[Any] | None:
+    """``node`` and the size reads and assertions that only it feeds, or None if anything else reads it."""
+    closure, pending = [node], [node]
+    while pending:
+        for user in pending.pop().users:
+            if user in closure:
+                continue
+            if user.target not in _SIZE_CHECKS:
+                return None
+            closure.append(user)
+            pending.append(user)
+    return closure
+
+
+def _masked_copies_to_select(exported: Any) -> int:
+    """Rewrite ``dst[mask] = src[mask]`` as ``where(mask, src, dst)``.
+
+    Export spells a boolean-mask copy as ``index_put(dst, [mask], index(src, [mask]))``,
+    whose intermediate has a data-dependent length. When ``mask``, ``src`` and ``dst``
+    have one shape, the dtypes agree and the copy does not accumulate, the result is
+    exactly the static elementwise select. Size reads and assertions on the removed
+    intermediate go with it; they constrain only that value.
+    """
+    graph = exported.graph
+    index, index_put = torch.ops.aten.index.Tensor, torch.ops.aten.index_put.default
+    rewritten = 0
+    for node in list(graph.nodes):
+        if node.target is not index_put or (len(node.args) > 3 and node.args[3]):
+            continue
+        destination, indices, values = node.args[:3]
+        if (len(indices) != 1 or not isinstance(values, torch.fx.Node) or values.target is not index
+                or len(values.args[1]) != 1 or not _same_value(indices[0], values.args[1][0])):
+            continue
+        mask, source = indices[0], values.args[0]
+        tensors = [n.meta.get("val") for n in (mask, source, destination)]
+        if (any(t is None for t in tensors) or tensors[0].dtype is not torch.bool
+                or not tensors[0].shape == tensors[1].shape == tensors[2].shape
+                or tensors[1].dtype is not tensors[2].dtype):
+            continue
+        with graph.inserting_before(node):
+            select = graph.call_function(torch.ops.aten.where.self, (mask, source, destination))
+        select.meta = dict(node.meta)
+        node.replace_all_uses_with(select)
+        graph.erase_node(node)
+        closure = _size_check_closure(values)
+        for dead in reversed(closure or []):
+            graph.erase_node(dead)
+        rewritten += 1
+    if rewritten:
+        exported.graph_module.recompile()
+    return rewritten
+
+
 def prepare_program(model: Any, example_inputs: tuple[Any, ...]) -> Any:
     """Return a decomposed, flat ``ExportedProgram`` ready for the FX importer."""
     exported = model if is_exported_program(model) else export_module(model, example_inputs)
@@ -78,6 +150,7 @@ def prepare_program(model: Any, example_inputs: tuple[Any, ...]) -> Any:
     _drop_submodule_call_signatures(exported)
     prepared = exported.run_decompositions(_decomposition_table(exported))
     _inline_grad_regions(prepared)
+    _masked_copies_to_select(prepared)
     return prepared
 
 
