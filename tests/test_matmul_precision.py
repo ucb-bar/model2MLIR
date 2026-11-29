@@ -230,3 +230,35 @@ def test_exported_half_matmul_keeps_wide_reduction(dtype, form):
     ]
     assert contractions
     assert all(op.results[0].type.element_type == builtin.f32 for op in contractions)
+
+
+@pytest.mark.parametrize(
+    "dtype,batch,types,extensions",
+    [
+        (torch.int8, 2, ["i8", "i8"], ["arith.extsi", "arith.extsi"]),
+        (torch.int8, 1, ["i32", "i8"], ["arith.extsi"]),
+        (torch.int32, 2, ["i32", "i32"], []),
+        (torch.uint8, 2, ["i8", "i8"], ["arith.extui", "arith.extui"]),
+    ],
+)
+def test_batched_matmul_recovers_only_identity_extensions(tmp_path, dtype, batch, types, extensions):
+    from m2m import convert
+
+    class Widened(torch.nn.Module):
+        def forward(self, a, b):
+            return torch.ops.aten.matmul.default(a.int(), b.int())
+
+    lhs = (torch.arange(batch * 12, dtype=torch.int32) * 37 - 257).reshape(batch, 3, 4).to(dtype)
+    rhs = (torch.arange(40, dtype=torch.int32) * 17 - 128).reshape(2, 4, 5).to(dtype)
+    module = convert(Widened(), (lhs, rhs)).module
+    module.verify()
+    dot, = [op for op in module.walk() if op.name == "linalg.generic"
+            and any(i.data.value == "reduction" for i in op.iterator_types)]
+    assert [str(v.type.element_type) for v in dot.inputs] == types
+    assert [op.name for op in dot.body.block.ops if op.name.startswith("arith.ext")] == extensions
+    function = next(op for op in module.ops if op.name == "func.func")
+    function.attributes["llvm.emit_c_interface"] = builtin.UnitAttr()
+    expected = Widened()(lhs, rhs).numpy()
+    arrays = [lhs.numpy(), rhs.numpy(), np.zeros_like(expected)]
+    _execute(tmp_path, module, arrays)
+    np.testing.assert_array_equal(arrays[-1], expected)

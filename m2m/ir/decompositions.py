@@ -1349,18 +1349,31 @@ def _matmul_opmath_inputs(a, b, elem):
 def _integer_product_input(value):
     """Recover an exact elementwise extension to express operand promotion inside the dot."""
     from xdsl.ir.affine import AffineMap
-    owner = value.owner
-    if (getattr(owner, "name", None) != "linalg.generic" or len(owner.inputs) != 1
-            or len(owner.outputs) != 1 or any(i.data.value != "parallel" for i in owner.iterator_types)
-            or any(m.data != AffineMap.identity(len(value.type.get_shape())) for m in owner.indexing_maps)):
-        return value, None
-    block = owner.body.block
-    body = list(block.ops)
-    if (len(body) == 2 and body[0].name in {"arith.extsi", "arith.extui"}
-            and body[0].operands[0] is block.args[0] and body[1].name == "linalg.yield"
-            and body[1].operands[0] is body[0].results[0]):
-        return owner.inputs[0], type(body[0])
-    return value, None
+    original = value
+    while True:
+        owner = value.owner
+        if (getattr(owner, "name", None) != "linalg.generic" or len(owner.inputs) != 1
+                or len(owner.outputs) != 1 or len(owner.results) != 1 or not isinstance(value.type, TensorType)):
+            break
+        source = owner.inputs[0]
+        shape = value.type.get_shape()
+        identity = AffineMap.identity(len(shape))
+        if (not isinstance(source.type, TensorType) or source.type.get_shape() != shape
+                or len(owner.iterator_types) != len(shape) or any(i.data.value != "parallel" for i in owner.iterator_types)
+                or any(m.data != identity for m in owner.indexing_maps)):
+            break
+        block = owner.body.block
+        body = list(block.ops)
+        if (len(body) == 1 and body[0].name == "linalg.yield" and body[0].operands[0] is block.args[0]
+                and source.type == value.type):
+            value = source
+            continue
+        if (len(body) == 2 and body[0].name in {"arith.extsi", "arith.extui"}
+                and body[0].operands[0] is block.args[0] and body[1].name == "linalg.yield"
+                and body[1].operands[0] is body[0].results[0]):
+            return source, type(body[0])
+        break
+    return original, None
 
 
 def _batched_matmul(a, b, *, batch_rank, transpose_b, out_shape, elem):
