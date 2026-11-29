@@ -1,4 +1,4 @@
-schema = "m2m.workload.v1"
+schema = "m2m.workload"
 name = "tiny_llama"
 description = "TinyLlama-1.1B-Chat KV-cache session (prefill + decode), pinned checkpoint, full depth"
 entry = "model:build"

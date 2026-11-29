@@ -1,4 +1,4 @@
-# `m2m.bundle.v1`: the capture bundle
+# `m2m.bundle`: the capture bundle
 
 A bundle is what `m2m capture` writes and what Merlin's frontend reads. It is the
 complete interface between the two: a consumer never imports `m2m`.
@@ -9,7 +9,7 @@ complete interface between the two: a consumer never imports `m2m`.
 <bundle>/
   bundle.json                       manifest; read it first
   workload.toml                     the resolved workload configuration (after --set)
-  recipe.json                       int8 only: the applied quant_recipe_v1 (docs/recipe.md)
+  recipe.json                       int8 only: the applied quant_recipe (docs/recipe.md)
   programs/<name>/
     model.mlir                      one public func.func @forward, MLIR generic form
     weights.safetensors             every non-input argument, keyed by argument name
@@ -24,7 +24,7 @@ complete interface between the two: a consumer never imports `m2m`.
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | `"m2m.bundle.v1"` |
+| `schema` | `"m2m.bundle"` |
 | `m2m` | `version`, `git_commit` (`-dirty` when `m2m/` had local changes) |
 | `environment` | `packages`: versions of torch, torchao, xdsl, numpy and the workload's requirements; `cpu_capability`: the ATen CPU kernel set the capture ran with (`ATEN_CPU_CAPABILITY`, from the workload's `[environment]`); `threads`: 1 |
 | `workload` | `name`, `seed`, resolved `params`, `config_sha256` of the source `workload.toml` |
@@ -73,7 +73,6 @@ program's example input is the initial value.
    floating-point summation order upstream is not amplified through later layers.
 5. Captures run single-threaded with the workload's ATen CPU kernel set, so a bundle's
    floating-point values do not depend on the capturing machine's CPU.
-6. Additive fields keep `v1`; renaming or removing a field changes the schema version.
 
 ## IR
 
@@ -115,8 +114,8 @@ Families: `arg_reduce`, `attention`, `bitwise`, `cast`, `compare`, `concat`,
 `select`, `spectral`. A consumer may use them to group ops; the op itself remains the
 semantics.
 
-The additive `as_authored` format captures the supplied PyTorch program without calibration, including explicit integer and mixed-precision arithmetic. Merlin checks the tensor types and the product count against the producer census. An `int8` capture continues to use its quantizer receipt.
+The `as_authored` format captures the supplied PyTorch program without calibration, including explicit integer and mixed-precision arithmetic. Merlin checks the tensor types and the product count against the producer census. An `int8` capture continues to use its quantizer receipt.
 
-New programs carry `original_aten_sites` from the exported framework graph and `deployed_aten_sites` from the graph passed to conversion. Each site includes the overload and operand signatures. A deployed site's `decomposed_nodes` and the emitted `prov.original_sites` attribute use FX decomposition ancestry. A PT2E rewrite produces a new graph, so site names across the quantizer boundary have separate identities. Older bundles can still be prepared. Producing original-site coverage requires a capture with these records.
+Each program carries `original_aten_sites` from the exported framework graph and `deployed_aten_sites` from the graph passed to conversion. Each site includes the overload and operand signatures. A deployed site's `decomposed_nodes` and the emitted `prov.original_sites` attribute use FX decomposition ancestry. A PT2E rewrite produces a new graph, so site names across the quantizer boundary have separate identities.
 
 `m2m coverage [BUNDLE ...]` writes the installed ATen registry, capture digests and observed call sites as JSON. With the `coverage` extra installed, `m2m probe-aten mm addmm bmm --limit 2 --out SAMPLES` exports upstream PyTorch OpInfo examples and records failed and opaque conversions alongside successes.

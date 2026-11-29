@@ -1,6 +1,6 @@
 # Workloads
 
-Each directory holds a `workload.toml` (`m2m.workload.v1`) and the `model.py` it names.
+Each directory holds a `workload.toml` (`m2m.workload`) and the `model.py` it names.
 `build(params, *, seed)` returns the programs to capture; everything that changes the
 captured program is a parameter (overridable with `--set key=value`) or the
 `[environment]` table (the ATen CPU kernel set, `cpu_capability`).

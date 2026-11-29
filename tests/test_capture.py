@@ -1,4 +1,4 @@
-"""Capture to m2m.bundle.v1, bundle validation and inspection on a small workload."""
+"""Capture to m2m.bundle, bundle validation and inspection on a small workload."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def bundles(tmp_path_factory):
 def test_bundle_layout_and_manifest(bundles, fmt):
     bundle = bundles[fmt]
     manifest = validate_bundle(bundle)
-    assert manifest["schema"] == "m2m.bundle.v1" and manifest["format"] == fmt
+    assert manifest["schema"] == "m2m.bundle" and manifest["format"] == fmt
     assert sorted(p.name for p in bundle.iterdir()) == (
         ["bundle.json", "programs", "recipe.json", "workload.toml"] if fmt == "int8"
         else ["bundle.json", "programs", "workload.toml"])
@@ -57,7 +57,7 @@ def test_int8_bundle_has_integer_contractions_and_exact_reference(bundles):
     assert timing["build_s"] >= 0 and all(timing["forward"][k] >= 0 for k in
                                           ("reference_and_quantize_s", "convert_s", "write_s"))
     recipe = json.loads((bundles["int8"] / "recipe.json").read_text())
-    assert recipe["schema"] == "quant_recipe_v1"
+    assert recipe["schema"] == "quant_recipe"
     module = parse_module((bundles["int8"] / program["dir"] / "model.mlir").read_text())
     function = next(op for op in module.walk() if op.name == "func.func")
     assert not [arg for arg in function.body.block.args if not list(arg.uses)]  # no dead state arguments
@@ -149,7 +149,7 @@ def test_session_bindings_hold_producer_outputs(fmt, tmp_path):
 
 def test_binding_to_a_later_program_is_refused(tmp_path):
     (tmp_path / "workload.toml").write_text(
-        'schema = "m2m.workload.v1"\nname = "bad"\nentry = "model:build"\n[params]\n')
+        'schema = "m2m.workload"\nname = "bad"\nentry = "model:build"\n[params]\n')
     (tmp_path / "model.py").write_text(
         "import torch\nfrom m2m.workload import Program\n"
         "def build(params, *, seed):\n"

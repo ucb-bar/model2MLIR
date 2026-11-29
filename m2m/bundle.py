@@ -1,7 +1,7 @@
-"""The ``m2m.bundle.v1`` capture bundle: model2MLIR's interface to Merlin.
+"""The ``m2m.bundle`` capture bundle: model2MLIR's interface to Merlin.
 
     <bundle>/bundle.json                    manifest, read first (see docs/bundle-contract.md)
-    <bundle>/recipe.json                    int8 only: the quant_recipe_v1 applied
+    <bundle>/recipe.json                    int8 only: the quant_recipe applied
     <bundle>/workload.toml                  the resolved workload configuration
     <bundle>/programs/<name>/model.mlir     generic-form MLIR, one public @forward
     <bundle>/programs/<name>/weights.safetensors   every non-input argument, keyed by argument name
@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 
-SCHEMA = "m2m.bundle.v1"
+SCHEMA = "m2m.bundle"
 
 # numpy dtype name <-> MLIR element type spelling.
 _MLIR_DTYPE = {"float32": "f32", "float64": "f64", "float16": "f16", "int64": "i64",
@@ -98,7 +98,7 @@ def write_manifest(bundle_dir: Path, manifest: Mapping[str, Any]) -> Path:
 
 
 class BundleError(ValueError):
-    """The directory is not a valid ``m2m.bundle.v1`` bundle; lists every problem."""
+    """The directory is not a valid ``m2m.bundle`` bundle; lists every problem."""
 
 
 def _load_tensors(path: Path) -> dict[str, np.ndarray]:

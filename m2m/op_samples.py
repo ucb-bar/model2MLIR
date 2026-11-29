@@ -73,7 +73,7 @@ def probe(names, dtype, limit, out):
                 sites=result.original_aten_sites,
             )
     report = {
-        "schema": "m2m.op_samples.v1",
+        "schema": "m2m.op_samples",
         "torch": str(torch.__version__),
         "dtype": str(dtype),
         "sample_limit_per_variant": limit,

@@ -1,4 +1,4 @@
-schema = "m2m.workload.v1"
+schema = "m2m.workload"
 name = "smolvla"
 description = "LeRobot SmolVLA flow-matching policy session (prefix, flow step, action), pinned checkpoint"
 entry = "model:build"

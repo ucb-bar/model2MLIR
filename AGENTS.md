@@ -1,7 +1,7 @@
 # model2MLIR: instructions for agents
 
 model2MLIR owns capture and conversion of PyTorch/TorchAO programs to standard MLIR
-and the `m2m.bundle.v1` bundle. Compiler transformations, target decisions and
+and the `m2m.bundle` bundle. Compiler transformations, target decisions and
 runtime mechanisms belong to Merlin or a backend, not here.
 
 ## Scope
@@ -15,10 +15,9 @@ runtime mechanisms belong to Merlin or a backend, not here.
 - Never select behavior by model or workload name. Workload parameters live in
   `workload.toml`; there are no environment-variable switches (the capture sets
   `ATEN_CPU_CAPABILITY` itself from the workload's `[environment]`).
-- Quantization is what the `quant_recipe_v1` recipe says (`docs/recipe.md`). Realize a
+- Quantization is what the `quant_recipe` recipe says (`docs/recipe.md`). Realize a
   recipe field exactly or refuse it by name; never drop or approximate one.
-- Changing the bundle or IR contract means updating `docs/bundle-contract.md`;
-  renaming or removing a field changes the schema version.
+- Changing the bundle or IR contract means updating `docs/bundle-contract.md`.
 
 ## Adding operator support
 

@@ -8,7 +8,7 @@
 #   _recipe_quantizer.py (_bias_onto_accumulator_grid, spell_attention, calibration_limit)
 #   quant_recipe.py (digest, site_agreement_of)
 # Modified: one validated recipe object; only the fields this frontend realizes are accepted.
-"""Quantization recipes (``quant_recipe_v1``): what to quantize and how.
+"""Quantization recipes (``quant_recipe``): what to quantize and how.
 
 A recipe is data derived on the compiler side from a target; this frontend realizes it on
 the PyTorch program. A field is either realized here, recorded as provenance, or refused
@@ -18,7 +18,7 @@ Realized: static int8 ``activation`` and ``weight`` specs (per-tensor activation
 per tensor or per channel, optionally sharing scales over ``channels_per_scale`` output
 channels), the ``families`` to quantize (``contraction`` against stored weights,
 ``activation_contraction``, ``operand_sum``, ``window_mean``), the ``bias_domain``, an
-``integer_epilogue_v1`` output path (:mod:`m2m.quantize.epilogue`), static per-head
+``integer_epilogue`` output path (:mod:`m2m.quantize.epilogue`), static per-head
 activation contractions (``dynamic``, :mod:`m2m.quantize.attention`), the ``float_island``
 precision check, the calibration policy and the ``software_admission`` screen.
 """
@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "quant_recipe_v1"
+SCHEMA = "quant_recipe"
 DEFAULT_OBSERVER_EPSILON = 2**-12
 #: Calibration samples observed when the recipe's policy states no count.
 DEFAULT_CALIBRATION_COUNT = 100
@@ -80,7 +80,7 @@ def digest(body: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class Recipe:
-    """A validated ``quant_recipe_v1`` body."""
+    """A validated ``quant_recipe`` body."""
 
     body: Mapping[str, Any]
 
@@ -140,8 +140,8 @@ def _tensor_spec(spec: Any, *, role: str) -> None:
 
 
 def _dynamic(block: Any, families: list[str]) -> None:
-    if not isinstance(block, Mapping) or block.get("schema") != "dynamic_contractions_v1":
-        raise RecipeError("dynamic: a dynamic_contractions_v1 block")
+    if not isinstance(block, Mapping) or block.get("schema") != "dynamic_contractions":
+        raise RecipeError("dynamic: a dynamic_contractions block")
     if unknown := sorted(set(block) - _DYNAMIC_FIELDS):
         raise RecipeError(f"dynamic: fields {unknown} are not realized by this frontend")
     if list(block.get("families") or ()) != [ACTIVATION_CONTRACTION] or ACTIVATION_CONTRACTION not in families:
@@ -159,10 +159,10 @@ def _dynamic(block: Any, families: list[str]) -> None:
     bar = block.get("site_agreement")
     if bar is not None and (
             not isinstance(bar, Mapping) or set(bar) != {"schema", "cosine_min", "rel_rmse_max"}
-            or bar["schema"] != "dynamic_site_agreement_v1"
+            or bar["schema"] != "dynamic_site_agreement"
             or any(type(bar[k]) is not float or not math.isfinite(bar[k]) for k in ("cosine_min", "rel_rmse_max"))
             or not 0.0 < bar["cosine_min"] <= 1.0 or not bar["rel_rmse_max"] > 0.0):
-        raise RecipeError("dynamic.site_agreement: a dynamic_site_agreement_v1 bar")
+        raise RecipeError("dynamic.site_agreement: a dynamic_site_agreement bar")
 
 
 def _validate(raw: Mapping[str, Any]) -> None:

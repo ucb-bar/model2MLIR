@@ -125,7 +125,7 @@ def report(bundles):
             )
     counts = Counter(row["overload"] for row in sites)
     return {
-        "schema": "m2m.aten_coverage.v1",
+        "schema": "m2m.aten_coverage",
         "torch": torch.__version__,
         "captures": captures,
         "registry_count": len(catalog),

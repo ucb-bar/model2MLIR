@@ -5,7 +5,7 @@
 # commit e7df771e8d21a51d4a21a6eeaa50c1baa17a0006), src/merlin/targetgen/_integer_epilogue.py.
 # Modified: the accumulator-preload output path only (no recovery passes, residual ownership,
 # host-float bias, output-quantization policy or logical per-channel scales).
-"""A recipe's ``integer_epilogue_v1`` output path in TorchAO's own terms.
+"""A recipe's ``integer_epilogue`` output path in TorchAO's own terms.
 
 The recipe states what the contraction unit does to an accumulator on the way out: an
 integer bias preloaded into the accumulator, an optional rectifier, one scale per
@@ -29,7 +29,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-SCHEMA = "integer_epilogue_v1"
+SCHEMA = "integer_epilogue"
 ROUNDINGS = ("half_even",)
 REQUANT, ACCUMULATOR = "requant", "accumulator"
 #: Largest integer an f32 carrier holds exactly; a bias code beyond it cannot ride in the graph.

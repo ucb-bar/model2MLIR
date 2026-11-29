@@ -1,4 +1,4 @@
-"""quant_recipe_v1 recipes: validation, the default recipe, PT2E specs and the bias grid."""
+"""quant_recipe recipes: validation, the default recipe, PT2E specs and the bias grid."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def protocol(name: str) -> dict:
 
 def test_default_recipe_is_static_symmetric_w8a8():
     recipe = load_recipe()
-    assert recipe.body["schema"] == "quant_recipe_v1" and recipe.families == ("contraction",)
+    assert recipe.body["schema"] == "quant_recipe" and recipe.families == ("contraction",)
     assert recipe.body["activation"]["granularity"] == "tensor" and recipe.body["weight"]["granularity"] == "channel"
     assert recipe.body["bias_domain"] == "accumulator" and recipe.calibration_count == 8
     assert recipe.sha256 == digest(DEFAULT_RECIPE) == load_recipe(recipe.body).sha256
@@ -32,7 +32,7 @@ def test_protocol_recipes_are_realized_whole(name):
     raw = protocol(name)
     recipe = load_recipe(raw)
     assert recipe.sha256 == raw["recipe_sha256"]
-    assert recipe.body["epilogue"]["schema"] == "integer_epilogue_v1"
+    assert recipe.body["epilogue"]["schema"] == "integer_epilogue"
     assert recipe.body["weight"]["channels_per_scale"] == 16
     if name != "resnet50":
         assert recipe.body["dynamic"]["scales"] == "static_heads" and recipe.site_agreement is not None
@@ -64,7 +64,7 @@ def test_invalid_fields_are_named(field, value, message):
 
 
 @pytest.mark.parametrize("change,message", [
-    (lambda r: r.update(operand_sum_grid={"schema": "shared_grid_operand_sum_v1"}), "operand_sum_grid"),
+    (lambda r: r.update(operand_sum_grid={"schema": "shared_grid_operand_sum"}), "operand_sum_grid"),
     (lambda r: r.update(projection_input_reuse={}), "projection_input_reuse"),
     (lambda r: r["epilogue"].update(output_quantization={}), "output_quantization"),
     (lambda r: r["epilogue"]["bias"].update(mode="host_float"), "accumulator_preload"),

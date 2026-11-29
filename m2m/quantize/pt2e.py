@@ -6,7 +6,7 @@
 # (build_quantizer, apply_recipe, _has_floating_recipe_work).
 # Modified: the static PT2E path only, without receipts, provenance, GPTQ, cross-layer
 # equalization, bias correction, shared-grid sums, static planes or recipe extensions.
-"""Quantize a PyTorch program as a ``quant_recipe_v1`` describes, with TorchAO PT2E.
+"""Quantize a PyTorch program as a ``quant_recipe`` describes, with TorchAO PT2E.
 
 The program is exported; fused attention is spelled as matmuls when the recipe quantizes
 activation contractions; those are rewritten into static per-head integer products

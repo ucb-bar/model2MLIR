@@ -1,5 +1,5 @@
 ---
-description: Capture a workload to an m2m.bundle.v1 bundle and inspect it
+description: Capture a workload to an m2m.bundle bundle and inspect it
 argument-hint: <workload> --format fp32|int8 --out <dir> [--recipe recipe.json] [--set key=value]
 ---
 Capture a model2MLIR workload and inspect the result.

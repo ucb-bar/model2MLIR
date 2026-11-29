@@ -270,7 +270,7 @@ def inspect_bundle(bundle_dir: str | Path, *, out: str | Path | None = None,
                                  "diff": diff(entry["census"], base) if base is not None else None}
         programs[name] = entry
     (out / "inspect.json").write_text(json.dumps(
-        {"schema": "m2m.inspect.v1", "bundle": bundle["schema"], "programs": programs},
+        {"schema": "m2m.inspect", "bundle": bundle["schema"], "programs": programs},
         indent=1, sort_keys=True) + "\n")
     (out / "REPORT.md").write_text(_report(bundle, programs) + "\n")
     return out

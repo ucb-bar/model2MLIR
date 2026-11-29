@@ -1,4 +1,4 @@
-"""Capture a workload into an ``m2m.bundle.v1`` bundle.
+"""Capture a workload into an ``m2m.bundle`` bundle.
 
 For each program: build it, (int8) quantize, calibrate and integerize, compute the
 golden outputs of the exact module that is converted, convert, write, validate.

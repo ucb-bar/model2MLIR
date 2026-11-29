@@ -395,7 +395,7 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
     decision_counts = {label: sum(row["decision"] == label for row in precision_decisions)
                        for label in ("integerized_i32", "preserve_float_qdq", "unresolved")}
     return model, {
-        "schema": "m2m.pt2e-integerize.v1",
+        "schema": "m2m.pt2e-integerize",
         **counts,
         "quantized_contractions_remaining": (
             counts["quantized_contractions_seen"] - counts["quantized_contractions_integerized"]

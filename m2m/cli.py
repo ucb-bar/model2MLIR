@@ -77,11 +77,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="m2m", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    capture = commands.add_parser("capture", help="capture a workload into an m2m.bundle.v1 bundle")
+    capture = commands.add_parser("capture", help="capture a workload into an m2m.bundle bundle")
     capture.add_argument("workload", help="workload name under workloads/ or a directory")
     capture.add_argument("--format", choices=("fp32", "int8", "as_authored"), required=True)
     capture.add_argument("--out", required=True, type=Path)
-    capture.add_argument("--recipe", help="quant_recipe_v1 JSON (int8; default: static W8A8)")
+    capture.add_argument("--recipe", help="quant_recipe JSON (int8; default: static W8A8)")
     capture.add_argument("--seed", type=int)
     capture.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                          help="override a workload parameter")

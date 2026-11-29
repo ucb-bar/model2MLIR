@@ -2,7 +2,7 @@
 
 model2MLIR captures PyTorch programs, optionally quantized with TorchAO, and lowers
 them to standard MLIR: `linalg`-on-tensors with `tensor`, `arith`, `math`, `scf` and
-`func`. It writes a versioned capture bundle (`m2m.bundle.v1`) holding the MLIR, every
+`func`. It writes a capture bundle (`m2m.bundle`) holding the MLIR, every
 argument tensor, inputs and golden outputs. Merlin's frontend consumes that bundle
 without importing `m2m`.
 
@@ -31,7 +31,7 @@ Release workloads read their pinned checkpoints offline from `HF_HOME`/`TORCH_HO
 
 1. builds the program from `workload.toml` and its `model.py`, in a process running the
    workload's ATen CPU kernel set, single-threaded;
-2. for `int8`, quantizes it as the `quant_recipe_v1` recipe says with TorchAO PT2E,
+2. for `int8`, quantizes it as the `quant_recipe` recipe says with TorchAO PT2E,
    calibrating on the program's calibration corpus: static int8 contractions with the
    recipe's integer epilogue, and static per-head integer attention when the recipe
    quantizes activation contractions; then rewrites each quantized contraction as an

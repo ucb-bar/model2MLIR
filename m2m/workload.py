@@ -1,6 +1,6 @@
 """Workloads: a ``workload.toml`` naming how to build seeded PyTorch programs.
 
-    schema = "m2m.workload.v1"
+    schema = "m2m.workload"
     name = "tiny_llama"
     entry = "model:build"          # <module in the workload dir>:<function>
     requires = ["transformers==5.19.0"]
@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "m2m.workload.v1"
+SCHEMA = "m2m.workload"
 #: ATen CPU kernel sets (``ATEN_CPU_CAPABILITY``); floating results depend on the one in use.
 CPU_CAPABILITIES = ("default", "avx2", "avx512")
 REPOSITORY_WORKLOADS = Path(__file__).resolve().parent.parent / "workloads"

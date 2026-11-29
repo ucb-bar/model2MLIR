@@ -1,6 +1,6 @@
-# Quantization recipes (`quant_recipe_v1`)
+# Quantization recipes (`quant_recipe`)
 
-`m2m capture --format int8 --recipe RECIPE.json` quantizes a workload as a `quant_recipe_v1`
+`m2m capture --format int8 --recipe RECIPE.json` quantizes a workload as a `quant_recipe`
 recipe describes. A recipe is data derived on the compiler side from a target (Merlin's
 `quant_recipe.derive`); model2MLIR realizes it on the PyTorch program with TorchAO PT2E and
 never names a target or a model. Without `--recipe`, the built-in default is a plain static
@@ -18,8 +18,8 @@ numerical requirement silently. `recipe_sha256`, when present, must equal the co
 | `families` | `contraction` (required: conv2d, linear and matmuls against a stored weight); `activation_contraction` (matmuls between two run-time activations; needs `dynamic`); `operand_sum`, `window_mean` (an add or mean on the activation grid, only where every reader is a quantized contraction) |
 | `accumulator_dtype` | `int32` |
 | `bias_domain` | `accumulator`: without an epilogue, each bias is rounded onto its accumulator grid `s_x * s_w` (`bias_grid` in `bundle.json`); `float`: left as is |
-| `epilogue` | `integer_epilogue_v1`: each contraction is rewritten as its output path computes it: unit-scale int8 operands, an int32 bias code preloaded into the accumulator, an optional rectifier, one f32 multiplier per output channel, uniform over `columns_per_scale` columns, and at a requantizing exit (every reader quantizes the value anyway) a quantize of scale one |
-| `dynamic` | `dynamic_contractions_v1` with `scales: static_heads`: every placed activation contraction becomes int8 products with one static scale per head, calibrated on the calibration samples; `planes` (`softmax_output`, `softmax_partner`, `operand`, `residual_operand`) carry an operand on up to three int8 planes; `site_agreement` is a per-site bar (cosine and relative RMS error against the float contraction of the site's own operands) the capture refuses to miss |
+| `epilogue` | `integer_epilogue`: each contraction is rewritten as its output path computes it: unit-scale int8 operands, an int32 bias code preloaded into the accumulator, an optional rectifier, one f32 multiplier per output channel, uniform over `columns_per_scale` columns, and at a requantizing exit (every reader quantizes the value anyway) a quantize of scale one |
+| `dynamic` | `dynamic_contractions` with `scales: static_heads`: every placed activation contraction becomes int8 products with one static scale per head, calibrated on the calibration samples; `planes` (`softmax_output`, `softmax_partner`, `operand`, `residual_operand`) carry an operand on up to three int8 planes; `site_agreement` is a per-site bar (cosine and relative RMS error against the float contraction of the site's own operands) the capture refuses to miss |
 | `float_island` | operations held to at least fp32 |
 | `framework_capture_policy` | `calibration_count` (samples observed; 100 when absent) and `observer_epsilon` |
 | `software_admission` | the operation rows a target admits: a site is quantized only when some row for its family is not contradicted by the observed signature (operand dtype, accumulator dtype, rank, layout, scale granularity) |
