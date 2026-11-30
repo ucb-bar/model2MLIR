@@ -31,9 +31,11 @@ def module_to_text(module: ModuleOp) -> str:
 
 def context() -> Context:
     """xDSL context with every dialect model2MLIR emits, including ``quant_ext``."""
+    from m2m.ir.contract import Contract
     from m2m.ir.quant import Quant
 
     ctx = Context()
+    ctx.load_dialect(Contract)
     for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, Quant):
         ctx.load_dialect(dialect)
     return ctx

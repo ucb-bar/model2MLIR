@@ -781,6 +781,24 @@ class FXImporter:
                 )
                 continue
 
+            if target_str == "merlin_contract.tile.default":
+                from m2m.ir.contract import ContractTileOp
+
+                lhs, rhs, unit, mapping, design_hash, contract_hash, *rest = node.args
+                seed = rest[0] if rest else node.kwargs.get("seed")
+                operands = [value_map[arg.name] for arg in (lhs, rhs, seed) if arg is not None]
+                attributes = dict(unit=unit, mapping=mapping, design_sha256=design_hash,
+                                  contract_sha256=contract_hash)
+                op = ContractTileOp.create(
+                    operands=operands, result_types=[result_type],
+                    attributes={name: StringAttr(value) for name, value in attributes.items()},
+                )
+                _forward_fx_meta(op, node.meta)
+                block.add_op(op)
+                value_map[node.name] = op.results[0]
+                self.decomposed_count += 1
+                continue
+
             # REQ-020: ``operator.getitem`` on a tuple-producing aten op
             # (``native_layer_norm`` returns ``(out, mean, rstd)``,
             # ``var_mean`` returns ``(mean, var)``, etc.) shows up as
