@@ -96,14 +96,18 @@ def convert(
     *,
     func_name: str = "forward",
     conv_lowering: str | None = None,
+    decompositions: dict | None = None,
 ) -> ConversionResult:
     """Lower ``model`` (an ``nn.Module`` or ``ExportedProgram``) to MLIR.
+
+    ``decompositions`` supplies per-conversion source-operator rules keyed by the
+    qualified FX operator. Rules receive schema arguments and typed tensor results.
 
     ``conv_lowering`` selects how convolutions are expressed: ``"auto"`` (the default;
     im2col contraction when its intermediate stays bounded, else a direct contraction),
     ``"direct"``, ``"grouped_direct"`` (direct only for grouped convs) or ``"im2col"``.
     """
-    from m2m.ir import decompositions
+    from m2m.ir import decompositions as builtin_decompositions
     from m2m.ir.import_fx import FXImporter
 
     from m2m.coverage import original_sites, trace_sites
@@ -112,8 +116,8 @@ def convert(
     sites = original_sites(original)
     exported = prepare_program(original, tuple(example_inputs))
     provenance = trace_sites(exported, sites)
-    importer = FXImporter(func_name=func_name)
-    selection = (decompositions.conv_lowering(conv_lowering) if conv_lowering is not None
+    importer = FXImporter(func_name=func_name, dynamic_decompositions=dict(decompositions or {}))
+    selection = (builtin_decompositions.conv_lowering(conv_lowering) if conv_lowering is not None
                  else contextlib.nullcontext())
     with selection:
         module = importer.import_graph(exported)

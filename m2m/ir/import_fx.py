@@ -898,6 +898,11 @@ class FXImporter:
                 # quant_max, etc.) that don't show up as SSA operands.
                 meta["_fx_args"] = tuple(node.args)
                 meta["_fx_kwargs"] = dict(node.kwargs)
+                if target_str in self.dynamic_decompositions:
+                    values = node.meta.get("val")
+                    values = values if isinstance(values, (tuple, list)) else [values]
+                    meta["_fx_result_types"] = tuple(_tensor_type_from_meta(v) for v in values)
+                    meta["_fx_schema"] = getattr(node.target, "_schema", None)
                 # Preserve the positional relationship between raw FX arguments
                 # and the SSA values we resolved above.  Quantized-decomposed
                 # activation Q/DQ uses literal scale/zero-point arguments while
@@ -908,6 +913,14 @@ class FXImporter:
                     for i, arg in enumerate(node.args)
                     if hasattr(arg, "name") and arg.name in value_map
                 }
+                schema = meta.get("_fx_schema")
+                if schema is not None:
+                    for index, formal in enumerate(schema.arguments):
+                        argument = node.kwargs.get(formal.name)
+                        if hasattr(argument, "name") and argument.name in value_map:
+                            value = value_map[argument.name]
+                            operands.append(value)
+                            meta["_fx_ssa_args"][index] = value
                 meta["_aten_target"] = target_str  # provenance: source aten op
                 try:
                     result = decomp_fn(operands, meta, node.name)
