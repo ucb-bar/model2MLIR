@@ -20,6 +20,10 @@ complete interface between the two: a consumer never imports `m2m`.
   inspect/                          written by `m2m inspect`; not part of the contract
 ```
 
+A program with E4M3FN or BF16 inputs or outputs stores the corresponding file as
+`inputs.safetensors` or `outputs.safetensors` so that its header preserves the
+logical `F8_E4M3` or `BF16` dtype. The manifest names the file for each tensor.
+
 ## `bundle.json`
 
 | Field | Meaning |
@@ -60,7 +64,7 @@ program's example input is the initial value.
 
 1. Every function argument has exactly one source tensor whose dtype and shape equal
    the argument's tensor type. Shapes are static. Dtypes use MLIR spelling (`f32`,
-   `f64`, `i64`, `i32`, `i8`, `i1`, `ui8`).
+   `f64`, `bf16`, `f8E4M3FN`, `i64`, `i32`, `i8`, `i1`, `ui8`).
 2. `model.mlir` is printed in generic form, contains no absolute paths, and parses with
    upstream MLIR (with `--allow-unregistered-dialect` when `quant_ext` is present).
 3. A bundle with an opaque `func.call` is written only with `--allow-opaque`.

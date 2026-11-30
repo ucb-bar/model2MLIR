@@ -22,7 +22,7 @@ import torch
 
 from m2m import __version__
 from m2m.api import convert
-from m2m.bundle import to_numpy, validate_bundle, write_manifest, write_program
+from m2m.bundle import portable_tensor, to_numpy, validate_bundle, write_manifest, write_program
 from m2m.inspect import census
 from m2m.workload import Workload, load_workload
 
@@ -35,7 +35,7 @@ class CaptureError(RuntimeError):
 
 def _outputs(value: Any) -> list[np.ndarray]:
     leaves, _ = torch.utils._pytree.tree_flatten(value)
-    return [to_numpy(leaf) for leaf in leaves if isinstance(leaf, torch.Tensor)]
+    return [portable_tensor(leaf) for leaf in leaves if isinstance(leaf, torch.Tensor)]
 
 
 def _agreement(actual: list[np.ndarray], reference: list[np.ndarray]) -> dict[str, float]:
@@ -164,7 +164,7 @@ def _bind_inputs(program: Any, float_outputs: dict[str, list[np.ndarray]]) -> No
     for index, (source, result) in sorted(program.bindings.items()):
         if source == program.name:
             continue  # recurrent state: the program's own example input is the initial value
-        value = torch.from_numpy(np.array(float_outputs[source][result]))
+        value = torch.as_tensor(float_outputs[source][result]).clone()
         expected = inputs[index]
         if value.dtype != expected.dtype or value.shape != expected.shape:
             raise CaptureError(f"{program.name}: input {index} is {expected.dtype}{list(expected.shape)}, "

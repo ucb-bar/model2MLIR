@@ -55,30 +55,57 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _tensor_entry(array: np.ndarray) -> dict[str, Any]:
+def _tensor_entry(array) -> dict[str, Any]:
+    import torch
+
+    if isinstance(array, torch.Tensor):
+        special = {torch.float8_e4m3fn: "f8E4M3FN", torch.bfloat16: "bf16"}
+        if array.dtype in special:
+            return {"dtype": special[array.dtype], "shape": list(array.shape)}
+        return {"dtype": _MLIR_DTYPE[str(array.dtype).removeprefix("torch.")], "shape": list(array.shape)}
     return {"dtype": mlir_dtype(array), "shape": list(array.shape)}
 
 
+def portable_tensor(tensor):
+    """Preserve formats without NumPy storage as typed CPU tensors for safetensors."""
+    import torch
+
+    if tensor.dtype in (torch.float8_e4m3fn, torch.bfloat16):
+        return tensor.detach().cpu().contiguous().clone()
+    return to_numpy(tensor)
+
+
+def _write_tensors(directory, stem, values, *, always_safe=False):
+    import torch
+    from safetensors.torch import save_file
+
+    if always_safe or any(isinstance(v, torch.Tensor) for v in values.values()):
+        name = stem + ".safetensors"
+        save_file({k: torch.as_tensor(v).contiguous() for k, v in values.items()}, directory / name)
+    else:
+        name = stem + ".npz"
+        np.savez(directory / name, **values)
+    return name
+
+
 def write_program(directory: Path, *, mlir_text: str, arguments: Sequence[Any],
-                  outputs: Sequence[np.ndarray], reference_fp32: Sequence[np.ndarray] | None = None,
+                  outputs: Sequence[Any], reference_fp32: Sequence[np.ndarray] | None = None,
                   int8_conversion_goldens: Sequence[np.ndarray] | None = None) -> dict[str, Any]:
     """Write one program's files; returns its ``programs[]`` entry (without census)."""
-    from safetensors.numpy import save_file
-
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "model.mlir").write_text(mlir_text)
     weights, inputs, rows = {}, {}, []
     for argument in arguments:
-        array = to_numpy(argument.value)
-        source = "inputs.npz" if argument.kind == "input" else "weights.safetensors"
-        (inputs if argument.kind == "input" else weights)[argument.name] = array
+        value = portable_tensor(argument.value)
+        (inputs if argument.kind == "input" else weights)[argument.name] = value
         rows.append({"index": argument.index, "name": argument.name, "kind": argument.kind,
-                     "target": argument.target, **_tensor_entry(array),
-                     "source": source, "key": argument.name})
-    save_file(weights, str(directory / "weights.safetensors"))
-    np.savez(directory / "inputs.npz", **inputs)
-    np.savez(directory / "outputs.npz", **{f"out{i}": a for i, a in enumerate(outputs)})
-    results = [{"index": i, **_tensor_entry(a), "golden": "outputs.npz", "key": f"out{i}"}
+                     "target": argument.target, **_tensor_entry(value), "key": argument.name})
+    _write_tensors(directory, "weights", weights, always_safe=True)
+    input_file = _write_tensors(directory, "inputs", inputs)
+    for row in rows:
+        row["source"] = input_file if row["kind"] == "input" else "weights.safetensors"
+    output_file = _write_tensors(directory, "outputs", {f"out{i}": a for i, a in enumerate(outputs)})
+    results = [{"index": i, **_tensor_entry(a), "golden": output_file, "key": f"out{i}"}
                for i, a in enumerate(outputs)]
     if reference_fp32 is not None:
         np.savez(directory / "reference_fp32.npz",
@@ -101,11 +128,10 @@ class BundleError(ValueError):
     """The directory is not a valid ``m2m.bundle`` bundle; lists every problem."""
 
 
-def _load_tensors(path: Path) -> dict[str, np.ndarray]:
+def _load_tensors(path: Path):
     if path.suffix == ".safetensors":
-        from safetensors.numpy import load_file
-
-        return load_file(str(path))
+        from safetensors.torch import load_file
+        return load_file(path)
     with np.load(path, allow_pickle=False) as data:
         return {key: data[key] for key in data.files}
 
@@ -140,14 +166,15 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
         calls = [op for op in module.walk() if op.name == "func.call"]
         if calls and not allow_opaque:
             problems.append(f"{name}: {len(calls)} opaque func.call ops")
-        sources = {"weights.safetensors": _load_tensors(directory / "weights.safetensors"),
-                   "inputs.npz": _load_tensors(directory / "inputs.npz")}
+        tensor_files = {"weights.safetensors", "inputs.npz", "inputs.safetensors",
+                        "outputs.npz", "outputs.safetensors"}
+        sources = {file: _load_tensors(directory / file) for file in program["files"] if file in tensor_files}
         argument_types = list(func.function_type.inputs.data)
         if len(argument_types) != len(program["arguments"]):
             problems.append(f"{name}: {len(argument_types)} function arguments, "
                             f"{len(program['arguments'])} in bundle.json")
         for row, mlir_type in zip(program["arguments"], argument_types):
-            stored = sources[row["source"]].get(row["key"])
+            stored = sources.get(row["source"], {}).get(row["key"])
             if stored is None:
                 problems.append(f"{name}: argument {row['index']} ({row['name']}) has no tensor")
                 continue
@@ -169,13 +196,13 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
             if expected != actual or len(marked) != len(recorded):
                 problems.append(f"{name}: int8_conversions.npz does not match the ops marked prov.int8_conversion")
         result_types = list(func.function_type.outputs.data)
-        goldens = _load_tensors(directory / "outputs.npz")
         if len(result_types) != len(program["results"]):
             problems.append(f"{name}: {len(result_types)} results, {len(program['results'])} in bundle.json")
         for row, mlir_type in zip(program["results"], result_types):
-            golden = goldens.get(row["key"])
+            golden = sources.get(row["golden"], {}).get(row["key"])
             actual = {"dtype": str(mlir_type.element_type), "shape": list(mlir_type.get_shape())}
-            if golden is None or _tensor_entry(golden) != actual:
+            if (golden is None or _tensor_entry(golden) != actual
+                    or {"dtype": row["dtype"], "shape": row["shape"]} != actual):
                 problems.append(f"{name}: result {row['index']} golden does not match {actual}")
     if problems:
         raise BundleError("; ".join(problems))
