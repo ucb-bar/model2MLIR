@@ -4916,8 +4916,6 @@ def _e4m3fn_cast_clamp_domain(source, meta):
     from xdsl.dialects.linalg.ops import GenericOp, YieldOp
     from xdsl.ir.affine import AffineMap
 
-    from m2m.ir.types import Float8E4M3FNType
-
     typ = source.type
     if (not isinstance(typ, TensorType)
             or not isinstance(typ.element_type, Float32Type)
@@ -4958,7 +4956,7 @@ def _e4m3fn_cast_clamp_domain(source, meta):
     # Metadata is preserved but cannot supply the arithmetic proof. Unknown
     # attributes/properties, nested regions or altered floating effects refuse.
     metadata = {"prov.region_id", "prov.family", "prov._pattern_hint", "prov.op",
-                "prov.source_node_ids", "prov.origin_node_ids", "prov.trace_role",
+                "prov.source_node_ids", "prov.origin_node_ids", "prov.original_sites", "prov.trace_role",
                 "prov.aten", "prov.orig_dtype", "prov.module", "prov.fqn"}
     if any(set(op.attributes) - metadata for op in (producer, *ops)):
         return None
@@ -4978,7 +4976,7 @@ def _e4m3fn_cast_clamp_domain(source, meta):
             or any(op.properties for op in (low_select, high_select, yielded))):
         return None
     minimum, maximum = lo.value.value.data, hi.value.value.data
-    limit = Float8E4M3FNType().max_finite
+    limit = torch.finfo(torch.float8_e4m3fn).max
     if not (math.isfinite(minimum) and math.isfinite(maximum)
             and -limit <= minimum <= maximum <= limit):
         return None

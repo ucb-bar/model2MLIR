@@ -1,9 +1,4 @@
-"""Payload-IR extension types.
-
-Re-exports custom xDSL types that extend the builtin type system. Today
-this covers the FP8 variants (``Float8E4M3FNType`` and ``Float8E5M2Type``)
-that upstream MLIR ships but xDSL does not.
-"""
+"""Standard floating-point storage types emitted by model2MLIR."""
 
 from __future__ import annotations
 
