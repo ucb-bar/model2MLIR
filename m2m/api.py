@@ -13,9 +13,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from xdsl.dialects.builtin import ModuleOp, StringAttr
+from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, ModuleOp, StringAttr
+from xdsl.dialects.func import CallOp, FuncOp
 
-from m2m.export import prepare_program
+from m2m.export import copy_exported_program, export_module, is_exported_program, prepare_program
 from m2m.ir.text import module_to_text
 
 #: Argument kinds, matching ``torch.export`` input kinds.
@@ -78,7 +79,6 @@ def _aten_ops(exported: Any) -> dict[str, int]:
 
 def opaque_calls(module: ModuleOp) -> dict[str, int]:
     """Count calls to external (body-less) functions: operations the importer could not lower."""
-    from xdsl.dialects.func import CallOp, FuncOp
     from xdsl.traits import SymbolTable
 
     calls: Counter[str] = Counter()
@@ -107,14 +107,27 @@ def convert(
     im2col contraction when its intermediate stays bounded, else a direct contraction),
     ``"direct"``, ``"grouped_direct"`` (direct only for grouped convs) or ``"im2col"``.
     """
+    example_inputs = tuple(example_inputs)
+    original = copy_exported_program(model) if is_exported_program(model) else export_module(model, example_inputs)
+    return _convert_exported_program(original, example_inputs, func_name=func_name,
+                                     conv_lowering=conv_lowering, decompositions=decompositions)
+
+
+def _convert_exported_program(
+    original: Any,
+    example_inputs: tuple[Any, ...],
+    *,
+    func_name: str = "forward",
+    conv_lowering: str | None,
+    decompositions: dict | None,
+) -> ConversionResult:
+    """Lower a private export that conversion may rewrite in place."""
+    from m2m.coverage import original_sites, trace_sites
     from m2m.ir import decompositions as builtin_decompositions
     from m2m.ir.import_fx import FXImporter
 
-    from m2m.coverage import original_sites, trace_sites
-    from m2m.export import export_module, is_exported_program
-    original = model if is_exported_program(model) else export_module(model, tuple(example_inputs))
-    sites = original_sites(original)
-    exported = prepare_program(original, tuple(example_inputs))
+    sites = original_sites(original, extra_targets=decompositions or ())
+    exported = prepare_program(original, example_inputs)
     provenance = trace_sites(exported, sites)
     importer = FXImporter(func_name=func_name, dynamic_decompositions=dict(decompositions or {}))
     selection = (builtin_decompositions.conv_lowering(conv_lowering) if conv_lowering is not None
@@ -125,11 +138,20 @@ def convert(
     if errors:
         raise ConversionError(f"{len(errors)} import errors: {errors[:3]}")
     module.attributes["prov.level"] = StringAttr("linalg-on-tensors")
+    arguments = _arguments(exported, example_inputs)
+    entry = next(op for op in module.ops if isinstance(op, FuncOp) and op.sym_name.data == func_name)
+    identities = []
+    for argument in arguments:
+        identity = {"prov.arg_name": StringAttr(argument.name), "prov.arg_kind": StringAttr(argument.kind)}
+        if argument.target is not None:
+            identity["prov.arg_target"] = StringAttr(argument.target)
+        identities.append(DictionaryAttr(identity))
+    entry.properties["arg_attrs"] = ArrayAttr(identities)
     return ConversionResult(
         mlir_text=module_to_text(module),
         module=module,
         exported_program=exported,
-        arguments=_arguments(exported, tuple(example_inputs)),
+        arguments=arguments,
         aten_ops=_aten_ops(exported),
         original_aten_sites=provenance,
         opaque_calls=opaque_calls(module),

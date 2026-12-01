@@ -6,6 +6,7 @@ golden outputs of the exact module that is converted, convert, write, validate.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import itertools
 import json
@@ -15,22 +16,193 @@ import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+from torch._prims_common import make_contiguous_strides_for
+
+if TYPE_CHECKING:
+    from xdsl.ir import Dialect
 
 from m2m import __version__
-from m2m.api import convert
-from m2m.bundle import portable_tensor, to_numpy, validate_bundle, write_manifest, write_program
+from m2m.api import _convert_exported_program, convert
+from m2m.bundle import _tensor_entry, portable_tensor, to_numpy, validate_bundle, write_manifest, write_program
+from m2m.export import copy_exported_program, is_exported_program
 from m2m.inspect import census
 from m2m.workload import Workload, load_workload
 
 FORMATS = ("fp32", "int8", "as_authored")
 
+# These ATen schemas omit writes to the running statistics.
+_RUNNING_STAT_WRITES = {
+    torch.ops.aten.batch_norm.default,
+    torch.ops.aten.native_batch_norm.default,
+    torch.ops.aten._batch_norm_impl_index.default,
+    torch.ops.aten.instance_norm.default,
+    torch.ops.aten.batch_norm_update_stats.default,
+    torch.ops.aten.batch_norm_gather_stats.default,
+    torch.ops.aten.batch_norm_gather_stats_with_counts.default,
+    torch.ops.aten.cudnn_batch_norm.default,
+    torch.ops.aten.miopen_batch_norm.default,
+}
+
 
 class CaptureError(RuntimeError):
     """The workload could not be captured as requested."""
+
+
+def _check_opaque_calls(name: str, calls: dict[str, int], allow_opaque: bool) -> None:
+    if calls and not allow_opaque:
+        raise CaptureError(f"{name}: ops left as opaque calls: {calls}")
+
+
+def _may_write_tensor(node: torch.fx.Node) -> bool:
+    target = node.target
+    if not isinstance(target, torch._ops.OpOverload):
+        return False
+    schema = target._schema
+    if schema.is_mutable or target is torch.ops.aten._no_grad_embedding_renorm_.default:
+        return True
+    if target not in _RUNNING_STAT_WRITES:
+        return False
+    args = {arg.name: value for arg, value in zip(schema.arguments, node.args)} | node.kwargs
+    updates = args.get("training", args.get("use_input_stats", True))
+    return updates is not False and (args.get("running_mean") is not None or args.get("running_var") is not None)
+
+
+def _check_saved_signature(name: str, signature: Any) -> None:
+    if signature.parameters_to_mutate or signature.buffers_to_mutate or signature.user_inputs_to_mutate:
+        raise CaptureError(f"{name}: saved export contains state or input mutations")
+
+
+def _external_storage_mappings() -> list[tuple[int, int]]:
+    # Torch exposes no pathname for private mappings, so use the kernel address ranges.
+    ranges = []
+    with Path("/proc/self/maps").open("rb") as maps:
+        for line in maps:
+            address, permissions, _, _, inode, *_ = line.split(maxsplit=5)
+            if inode != b"0" or permissions.endswith(b"s"):
+                start, end = address.split(b"-")
+                ranges.append((int(start, 16), int(end, 16)))
+    return ranges
+
+
+
+def _may_observe_backing_bytes(node: torch.fx.Node) -> bool:
+    target = node.target
+    if not isinstance(target, torch._ops.OpOverload) or target.overloadpacket not in (
+            torch.ops.aten.as_strided, torch.ops.aten.as_strided_copy, torch.ops.aten.as_strided_scatter):
+        return False
+    args = {arg.name: value for arg, value in zip(target._schema.arguments, node.args)} | node.kwargs
+    source = args["self"].meta.get("val")
+    size, stride = args["size"], args["stride"]
+    offset = args.get("storage_offset")
+    if not isinstance(source, torch.Tensor):
+        return True
+    start = source.storage_offset()
+    offset = start if offset is None else offset
+    if any(type(item) is not int for item in (*size, *stride, offset, start, *source.shape)):
+        return True
+    if 0 in size or (tuple(size) == tuple(source.shape) and tuple(stride) == source.stride() and offset == start):
+        return False
+    end = offset + 1 + sum((extent - 1) * step for extent, step in zip(size, stride, strict=True))
+    return not (source.is_contiguous() and start <= offset and end <= start + source.numel())
+
+
+def _check_saved_program(name: str, exported: Any, inputs: tuple[Any, ...]) -> None:
+    _check_saved_signature(name, exported.graph_signature)
+    # A view can alias at replay even when it copied at export.
+    if any(_may_write_tensor(node)
+           for graph in exported.graph_module.modules() if isinstance(graph, torch.fx.GraphModule)
+           for node in graph.graph.nodes if node.op == "call_function"):
+        raise CaptureError(f"{name}: saved export contains potential state or input mutations")
+    pytree = torch.utils._pytree
+    state = []
+    for spec in exported.graph_signature.input_specs:
+        key = spec.target
+        if key in exported.state_dict:
+            state.append((f"state {key!r}", exported.state_dict[key]))
+        elif key in exported.constants:
+            state.append((f"constant {key!r}", exported.constants[key]))
+    actual = [(f"input {index}", value) for index, value in enumerate(inputs)]
+    recorded = [(f"saved example{pytree.keystr(path)}", value)
+                for path, value in pytree.tree_flatten_with_path(exported.example_inputs)[0]
+                if isinstance(value, torch.Tensor)]
+    mappings = None
+    state_ranges = []
+    extra_backing_bytes = False
+    for group in (state, actual, recorded):
+        ranges = state_ranges.copy()
+        for label, value in group:
+            prefix = f"{name}: {label}"
+            if type(value) not in (torch.Tensor, torch.nn.Parameter):
+                raise CaptureError(f"{prefix} has unsupported tensor type {type(value).__name__}")
+            if value.device.type != "cpu" or value.layout != torch.strided or value.is_nested:
+                raise CaptureError(f"{prefix} has unsupported device or layout ({value.device}, {value.layout})")
+            if value.is_quantized or value.has_names():
+                raise CaptureError(f"{prefix} is quantized or has named dimensions")
+            storage = value.untyped_storage()
+            if storage.filename is not None:
+                raise CaptureError(f"{prefix} has file-mapped storage")
+            if value.storage_offset() != 0:
+                raise CaptureError(f"{prefix} has nonzero storage offset {value.storage_offset()}")
+            if value.stride() != make_contiguous_strides_for(value.shape):
+                raise CaptureError(f"{prefix} has noncanonical strides {value.stride()}")
+            if value.is_neg() or value.is_conj():
+                raise CaptureError(f"{prefix} has a lazy {'negative' if value.is_neg() else 'conjugate'} view")
+            try:
+                _tensor_entry(value)
+            except KeyError:
+                raise CaptureError(f"{prefix} has unsupported bundle dtype {value.dtype}") from None
+            size = storage.nbytes()
+            length = value.numel() * value.element_size()
+            extra_backing_bytes |= size > length
+            if size:
+                start, end = storage.data_ptr(), storage.data_ptr() + size
+                # Loaded exports also use external buffers, backed by ordinary heap memory.
+                if not storage.resizable():
+                    if mappings is None:
+                        try:
+                            mappings = _external_storage_mappings()
+                        except OSError as exc:
+                            raise CaptureError(f"{prefix} has unverifiable external storage") from exc
+                    if any(start < hi and lo < end for lo, hi in mappings):
+                        raise CaptureError(f"{prefix} has file-mapped or shared storage")
+                if length:
+                    ranges.append((start, start + length, label))
+            if storage.is_shared():
+                raise CaptureError(f"{prefix} has shared storage")
+        if group is state:
+            state_ranges = ranges
+            continue
+        for (_, end, left), (start, _, right) in itertools.pairwise(sorted(ranges)):
+            if end > start:
+                raise CaptureError(f"{name}: {right} has storage overlapping {left}")
+
+
+    if extra_backing_bytes:
+        for graph in exported.graph_module.modules():
+            if not isinstance(graph, torch.fx.GraphModule):
+                continue
+            for node in graph.graph.nodes:
+                if _may_observe_backing_bytes(node):
+                    raise CaptureError(f"{name}: {node.name} may access storage outside serialized tensor bytes")
+
+
+def _copy_saved_export(exported: Any, inputs: tuple[Any, ...]) -> tuple[Any, tuple[Any, ...]]:
+    payloads = (exported.state_dict, exported.constants, exported.example_inputs, inputs)
+    tensors = {id(value): value for value in torch.utils._pytree.tree_leaves(payloads)
+               if isinstance(value, torch.Tensor)}
+    memo = {}
+    for key, value in tensors.items():
+        cloned = value.detach().clone()
+        if isinstance(value, torch.nn.Parameter):
+            cloned = torch.nn.Parameter(cloned, requires_grad=value.requires_grad)
+        else:
+            cloned.requires_grad_(value.requires_grad)
+        memo[key] = cloned
+    return copy_exported_program(exported, memo=memo), copy.deepcopy(inputs, memo)
 
 
 def _outputs(value: Any) -> list[np.ndarray]:
@@ -184,8 +356,9 @@ def _check_cpu_capability(workload: Workload) -> str:
 
 def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
             recipe: str | Path | dict | None = None, seed: int | None = None,
-            overrides: list[str] = (), allow_opaque: bool = False, conv_lowering: str | None = None) -> Path:
-    """Capture every program of ``workload``; returns the bundle directory."""
+            overrides: list[str] = (), allow_opaque: bool = False, conv_lowering: str | None = None,
+            decompositions: dict | None = None, dialects: tuple[Dialect, ...] = ()) -> Path:
+    """Capture a workload, optionally using the same source-operator rules as ``convert``."""
     if format not in FORMATS:
         raise CaptureError(f"format must be one of {FORMATS}")
     if not isinstance(workload, Workload):
@@ -214,18 +387,43 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     built = workload.build(seed=seed)
     timing["build_s"] = round(time.perf_counter() - started, 3)
     for program in built:
+        if is_exported_program(program.module):
+            if loaded_recipe is not None:
+                raise CaptureError(f"{program.name}: int8 calibration requires an nn.Module")
+            if all(source == program.name for source, _ in program.bindings.values()):
+                _check_saved_program(program.name, program.module, program.inputs)
+    for program in built:
         clock = time.perf_counter()
         _bind_inputs(program, float_goldens)
         bindings += [{"from": {"program": source, "result": result}, "to": {"program": program.name, "input": index}}
                      for index, (source, result) in sorted(program.bindings.items())]
+        module = program.module
+        executable = module
+        replay_inputs = program.inputs
+        result = None
+        convert_s = 0.0
+        if is_exported_program(module):
+            _check_saved_program(program.name, module, program.inputs)
+            convert_started = time.perf_counter()
+            source, inputs = _copy_saved_export(module, program.inputs)
+            result = _convert_exported_program(source, inputs, conv_lowering=conv_lowering,
+                                               decompositions=decompositions)
+            del source, inputs
+            convert_s = time.perf_counter() - convert_started
+            _check_saved_signature(program.name, result.exported_program.graph_signature)
+            _check_opaque_calls(program.name, result.opaque_calls, allow_opaque)
+            # A kernel may write through operands even when its schema is read-only.
+            replay, replay_inputs = _copy_saved_export(module, program.inputs)
+            executable = replay.module()
+            del replay
         with torch.no_grad():
-            float_outputs = _outputs(program.module(*program.inputs))
-        module, record, golden, reference, conversion_goldens = program.module, None, float_outputs, None, None
+            float_outputs = _outputs(executable(*replay_inputs))
+        record, golden, reference, conversion_goldens = None, float_outputs, None, None
         framework_sites = None
         if loaded_recipe is not None:
             from m2m.coverage import original_sites
-            from m2m.export import export_module, is_exported_program
-            original = module if is_exported_program(module) else export_module(module, program.inputs)
+            from m2m.export import export_module
+            original = export_module(module, program.inputs)
             framework_sites = list(original_sites(original).values())
             del original
             quantized, record, quantized_golden, conversion_goldens = _quantize(program, loaded_recipe)
@@ -233,10 +431,10 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                 module, golden, reference = quantized, quantized_golden, float_outputs
                 record["agreement"] = _agreement(golden, float_outputs)
         quantized_at = time.perf_counter()
-        result = convert(module, program.inputs, conv_lowering=conv_lowering)
+        if result is None:
+            result = convert(module, program.inputs, conv_lowering=conv_lowering, decompositions=decompositions)
+            _check_opaque_calls(program.name, result.opaque_calls, allow_opaque)
         converted_at = time.perf_counter()
-        if result.opaque_calls and not allow_opaque:
-            raise CaptureError(f"{program.name}: ops left as opaque calls: {result.opaque_calls}")
         program_census = census(result.module)
         if record is not None and record["integer_contractions"] != program_census["integer_contractions"]:
             raise CaptureError(f"{program.name}: {record['integer_contractions']} integer contractions emitted, "
@@ -248,8 +446,8 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                               arguments=result.arguments, outputs=golden, reference_fp32=reference,
                               int8_conversion_goldens=conversion_goldens)
         float_goldens[program.name] = float_outputs
-        timing[program.name] = {"reference_and_quantize_s": round(quantized_at - clock, 3),
-                                "convert_s": round(converted_at - quantized_at, 3),
+        timing[program.name] = {"reference_and_quantize_s": round(quantized_at - clock - convert_s, 3),
+                                "convert_s": round(converted_at - quantized_at + convert_s, 3),
                                 "write_s": round(time.perf_counter() - converted_at, 3)}
         programs.append({"name": program.name, "dir": f"programs/{program.name}", **entry,
                          "aten_ops": result.aten_ops, "original_aten_sites": result.original_aten_sites if framework_sites is None else framework_sites,
@@ -279,7 +477,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         "bindings": bindings,
         "timing": timing,
     })
-    validate_bundle(staging, allow_opaque=allow_opaque)
+    validate_bundle(staging, allow_opaque=allow_opaque, dialects=dialects)
     staging.rename(out)
     return out
 

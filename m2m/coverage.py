@@ -35,21 +35,24 @@ def signature(value):
     return str(value)
 
 
-def original_sites(exported):
+def original_sites(exported, *, extra_targets=()):
     rows = {}
     for path, graph in exported.graph_module.named_modules():
         if not isinstance(graph, torch.fx.GraphModule):
             continue
         for node in graph.graph.nodes:
-            if node.op == "call_function" and str(node.target).startswith("aten."):
-                rows[id(graph.graph), node.name, str(node.target)] = {
+            target = str(node.target)
+            if node.op == "call_function" and (target.startswith("aten.") or target in extra_targets):
+                record = rows[id(graph.graph), node.name, target] = {
                     "site": (path + "/" if path else "") + node.name,
-                    "overload": str(node.target),
+                    "overload": target,
                     "args": signature(node.args),
                     "kwargs": signature(node.kwargs),
                     "result": signature(node.meta.get("val")),
                     "decomposed_nodes": [],
                 }
+                if target in extra_targets and (schema := getattr(node.target, "_schema", None)) is not None:
+                    record["schema"] = str(schema)
     return rows
 
 
@@ -122,6 +125,7 @@ def report(bundles):
                     program=prog["name"],
                 )
                 for row in prog["original_aten_sites"]
+                if row["overload"].startswith("aten.")
             )
     counts = Counter(row["overload"] for row in sites)
     return {

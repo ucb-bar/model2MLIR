@@ -20,9 +20,12 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from xdsl.ir import Dialect
 
 SCHEMA = "m2m.bundle"
 
@@ -41,7 +44,7 @@ def mlir_dtype(array: np.ndarray) -> str:
 def to_numpy(tensor: Any) -> np.ndarray:
     import torch
 
-    tensor = tensor.detach().cpu().contiguous()
+    tensor = tensor.detach().cpu().resolve_neg().contiguous()
     if tensor.dtype == torch.bfloat16:
         raise ValueError("bfloat16 tensors have no numpy dtype; capture in float32")
     return tensor.numpy().copy()
@@ -64,6 +67,10 @@ def _tensor_entry(array) -> dict[str, Any]:
             return {"dtype": special[array.dtype], "shape": list(array.shape)}
         return {"dtype": _MLIR_DTYPE[str(array.dtype).removeprefix("torch.")], "shape": list(array.shape)}
     return {"dtype": mlir_dtype(array), "shape": list(array.shape)}
+
+
+def _matches_ir(declared, actual):
+    return declared == actual or (declared["dtype"] == "ui8" and actual == {**declared, "dtype": "i8"})
 
 
 def portable_tensor(tensor):
@@ -136,9 +143,10 @@ def _load_tensors(path: Path):
         return {key: data[key] for key in data.files}
 
 
-def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> dict[str, Any]:
+def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False,
+                    dialects: tuple[Dialect, ...] = ()) -> dict[str, Any]:
     """Check a bundle against the contract; returns ``bundle.json`` or raises ``BundleError``."""
-    from xdsl.dialects.builtin import TensorType
+    from xdsl.dialects.builtin import StringAttr, TensorType
 
     from m2m.ir.text import parse_module
 
@@ -149,6 +157,8 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
         problems.append(f"schema is {manifest.get('schema')!r}, expected {SCHEMA!r}")
     for program in manifest.get("programs", []):
         name, directory = program["name"], bundle_dir / program["dir"]
+        if "model.mlir" not in program["files"]:
+            problems.append(f"{name}: model.mlir has no file record")
         for file, record in program["files"].items():
             path = directory / file
             if not path.is_file():
@@ -158,7 +168,7 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
         if problems:
             continue
         text = (directory / "model.mlir").read_text()
-        module = parse_module(text)
+        module = parse_module(text, dialects=dialects)
         module.verify()
         func = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
         if func.sym_name.data != program["entry"]:
@@ -173,7 +183,33 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
         if len(argument_types) != len(program["arguments"]):
             problems.append(f"{name}: {len(argument_types)} function arguments, "
                             f"{len(program['arguments'])} in bundle.json")
-        for row, mlir_type in zip(program["arguments"], argument_types):
+        arg_attrs = func.arg_attrs.data if func.arg_attrs is not None else ()
+        identity_fields = {"prov.arg_name", "prov.arg_kind", "prov.arg_target"}
+        has_identities = any(not identity_fields.isdisjoint(attrs.data) for attrs in arg_attrs)
+        if has_identities and len(arg_attrs) != len(argument_types):
+            problems.append(f"{name}: argument identity count does not match the function signature")
+            continue
+        seen = set()
+        for index, (row, mlir_type) in enumerate(zip(program["arguments"], argument_types)):
+            if row["index"] != index:
+                problems.append(f"{name}: arguments are not in function order at {index}")
+            if row["name"] in seen or row["key"] != row["name"]:
+                problems.append(f"{name}: argument {index} has a duplicate name or mismatched tensor key")
+            seen.add(row["name"])
+            if row["kind"] == "input":
+                valid_source = row["source"] in {"inputs.npz", "inputs.safetensors"} and row["target"] is None
+            else:
+                valid_source = (row["kind"] in {"parameter", "buffer", "constant"}
+                                and row["source"] == "weights.safetensors" and isinstance(row["target"], str))
+            if not valid_source:
+                problems.append(f"{name}: argument {index} has a source inconsistent with its kind and target")
+            if has_identities:
+                identity = arg_attrs[index].data
+                target = StringAttr(row["target"]) if isinstance(row["target"], str) else None
+                if (identity.get("prov.arg_name") != StringAttr(row["name"])
+                        or identity.get("prov.arg_kind") != StringAttr(row["kind"])
+                        or identity.get("prov.arg_target") != target):
+                    problems.append(f"{name}: argument {index} identity differs from the function signature")
             stored = sources.get(row["source"], {}).get(row["key"])
             if stored is None:
                 problems.append(f"{name}: argument {row['index']} ({row['name']}) has no tensor")
@@ -182,7 +218,7 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
             declared = {"dtype": row["dtype"], "shape": row["shape"]}
             actual = ({"dtype": str(mlir_type.element_type), "shape": list(mlir_type.get_shape())}
                       if isinstance(mlir_type, TensorType) else None)
-            if not (expected == declared == actual):
+            if expected != declared or not _matches_ir(declared, actual):
                 problems.append(f"{name}: argument {row['index']} ({row['name']}) stored {expected}, "
                                 f"declared {declared}, function {actual}")
         if "int8_conversions.npz" in program["files"]:
@@ -201,8 +237,8 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False) -> di
         for row, mlir_type in zip(program["results"], result_types):
             golden = sources.get(row["golden"], {}).get(row["key"])
             actual = {"dtype": str(mlir_type.element_type), "shape": list(mlir_type.get_shape())}
-            if (golden is None or _tensor_entry(golden) != actual
-                    or {"dtype": row["dtype"], "shape": row["shape"]} != actual):
+            declared = {"dtype": row["dtype"], "shape": row["shape"]}
+            if golden is None or _tensor_entry(golden) != declared or not _matches_ir(declared, actual):
                 problems.append(f"{name}: result {row['index']} golden does not match {actual}")
     if problems:
         raise BundleError("; ".join(problems))
