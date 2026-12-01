@@ -65,6 +65,12 @@ program's example input is the initial value.
 1. Every function argument has exactly one source tensor whose dtype and shape equal
    the argument's tensor type. Shapes are static. Dtypes use MLIR spelling (`f32`,
    `f64`, `bf16`, `f8E4M3FN`, `i64`, `i32`, `i8`, `i1`, `ui8`).
+   Signless `i8` tensor arguments and results may store raw `ui8` bytes. The
+   manifest identifies the stored dtype and the operation determines signedness.
+   New captures record each argument's name, kind, and lifted target (when present) as
+   `prov.arg_name`, `prov.arg_kind`, and `prov.arg_target` in the MLIR function's
+   `arg_attrs`. If any identity field is present, verification requires a
+   complete matching identity for every argument.
 2. `model.mlir` is printed in generic form, contains no absolute paths, and parses with
    upstream MLIR (with `--allow-unregistered-dialect` when `quant_ext` is present).
 3. A bundle with an opaque `func.call` is written only with `--allow-opaque`.
@@ -77,6 +83,9 @@ program's example input is the initial value.
    floating-point summation order upstream is not amplified through later layers.
 5. Captures run single-threaded with the workload's ATen CPU kernel set, so a bundle's
    floating-point values do not depend on the capturing machine's CPU.
+6. A selected out-of-tree lowering must produce the captured tensor result types
+   in source order. Rule exceptions, result signature mismatches and errors
+   detected by xDSL verification abort conversion.
 
 ## IR
 
@@ -120,6 +129,15 @@ semantics.
 
 The `as_authored` format captures the supplied PyTorch program without calibration, including explicit integer and mixed-precision arithmetic. Merlin checks the tensor types and the product count against the producer census. An `int8` capture continues to use its quantizer receipt.
 
+An `as_authored` workload can use a loaded `ExportedProgram` as `Program.module`.
+Capture checks both signatures for mutations and refuses recognized writes in the
+saved graph. Supplied inputs, recorded examples and lifted tensors require supported
+CPU dtypes, zero offsets and exact row-major strides, including singleton dimensions.
+Capture refuses lazy views, overlapping tensor bytes, shared memory and file mappings.
+Conversion and golden replay use separate copies of only the serialized tensor bytes. Capture refuses explicit storage views that may observe omitted backing bytes.
+
 Each program carries `original_aten_sites` from the exported framework graph and `deployed_aten_sites` from the graph passed to conversion. Each site includes the overload and operand signatures. A deployed site's `decomposed_nodes` and the emitted `prov.original_sites` attribute use FX decomposition ancestry. A PT2E rewrite produces a new graph, so site names across the quantizer boundary have separate identities.
+
+Provider rules receive available source IDs in `_original_sites`. Site records include the registered schema when available.
 
 `m2m coverage [BUNDLE ...]` writes the installed ATen registry, capture digests and observed call sites as JSON. With the `coverage` extra installed, `m2m probe-aten mm addmm bmm --limit 2 --out SAMPLES` exports upstream PyTorch OpInfo examples and records failed and opaque conversions alongside successes.

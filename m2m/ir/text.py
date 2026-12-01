@@ -19,6 +19,7 @@ from xdsl.dialects.linalg import Linalg
 from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
+from xdsl.ir import Dialect
 from xdsl.parser import Parser
 from xdsl.printer import Printer
 
@@ -29,21 +30,21 @@ def module_to_text(module: ModuleOp) -> str:
     return stream.getvalue()
 
 
-def context() -> Context:
+def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
     """xDSL context with every dialect model2MLIR emits, including ``quant_ext``."""
     from m2m.ir.contract import Contract
     from m2m.ir.quant import Quant
 
     ctx = Context()
     ctx.load_dialect(Contract)
-    for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, Quant):
+    for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, Quant, *dialects):
         ctx.load_dialect(dialect)
     return ctx
 
 
-def parse_module(text: str) -> ModuleOp:
+def parse_module(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
     """Parse model2MLIR output text (generic or custom form)."""
-    return Parser(context(), text).parse_module()
+    return Parser(context(dialects=dialects), text).parse_module()
 
 
 __all__ = ["context", "module_to_text", "parse_module"]

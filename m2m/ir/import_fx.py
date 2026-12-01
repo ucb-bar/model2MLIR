@@ -872,6 +872,7 @@ class FXImporter:
                             operands.append(value_map[sub.name])
 
             # Try decomposition table first
+            external_rule = target_str in self.dynamic_decompositions
             decomp_fn = self.dynamic_decompositions.get(target_str, DECOMPOSITION_TABLE.get(target_str))
             # A complex tensor is carried as a real trailing-(re, im) pair, so its xDSL value
             # has ONE MORE axis than torch's logical shape. Any decomposition that indexes,
@@ -898,10 +899,11 @@ class FXImporter:
                 # quant_max, etc.) that don't show up as SSA operands.
                 meta["_fx_args"] = tuple(node.args)
                 meta["_fx_kwargs"] = dict(node.kwargs)
-                if target_str in self.dynamic_decompositions:
+                if external_rule:
                     values = node.meta.get("val")
                     values = values if isinstance(values, (tuple, list)) else [values]
-                    meta["_fx_result_types"] = tuple(_tensor_type_from_meta(v) for v in values)
+                    expected = tuple(_tensor_type_from_meta(v) for v in values)
+                    meta["_fx_result_types"] = expected
                     meta["_fx_schema"] = getattr(node.target, "_schema", None)
                 # Preserve the positional relationship between raw FX arguments
                 # and the SSA values we resolved above.  Quantized-decomposed
@@ -925,6 +927,8 @@ class FXImporter:
                 try:
                     result = decomp_fn(operands, meta, node.name)
                 except (IndexError, KeyError, TypeError) as decomp_err:
+                    if external_rule:
+                        raise ValueError(f"Out-of-tree decomposition {target_str} failed at {node.name}") from decomp_err
                     # Decomposition failed (e.g. missing operands from scalar constants).
                     # Fall through to opaque fallback instead of crashing.
                     self.diagnostics.append(
@@ -935,11 +939,14 @@ class FXImporter:
                         )
                     )
                 else:
-                    # Verify the emitted ops before committing them. A single invalid op
-                    # (e.g. a decomposition that hardcoded f32 for a bf16 tensor) would
-                    # fail whole-module verification and lose the entire lowering, so on
-                    # any verification failure we discard and fall through to the opaque
-                    # path (typed from meta, which is always consistent downstream).
+                    if external_rule:
+                        actual = result.results or ([result.result] if result.result is not None else [])
+                        if tuple(value.type for value in actual) != expected:
+                            raise ValueError(f"Out-of-tree decomposition {target_str} must return {expected} in source order")
+                        if result.result is not None and result.result is not actual[0]:
+                            raise ValueError(f"Out-of-tree decomposition {target_str} has a conflicting primary result")
+                        if len(actual) == 1 and result.result is None:
+                            result.result = actual[0]
                     verify_err = None
                     try:
                         for op in result.ops:
@@ -951,6 +958,8 @@ class FXImporter:
                                 continue
                             op.verify()
                     except Exception as verr:  # noqa: BLE001
+                        if external_rule:
+                            raise ValueError(f"Out-of-tree decomposition {target_str} emitted invalid IR") from verr
                         verify_err = verr
                     if verify_err is None:
                         for op in result.ops:
