@@ -113,6 +113,43 @@ def convert(
                                      conv_lowering=conv_lowering, decompositions=decompositions)
 
 
+def _bind_bf16_batch_norm_layouts(exported: Any, example_inputs: tuple[Any, ...]) -> None:
+    """Give Torch's decomposition trace the layouts of the tensors we will lower."""
+    import torch
+    from torch._subclasses.fake_tensor import FakeTensor
+
+    no_training = torch.ops.aten._native_batch_norm_legit_no_training.default
+    batch_norm = (no_training, torch.ops.aten.batch_norm.default,
+                  torch.ops.aten.native_batch_norm.default, torch.ops.aten._native_batch_norm_legit.default)
+
+    def cpu_bf16_inference(node: torch.fx.Node) -> bool:
+        if node.op != "call_function" or node.target not in batch_norm:
+            return False
+        source = node.args[0] if node.args else node.kwargs.get("input")
+        value = getattr(source, "meta", {}).get("val")
+        training = node.args[5] if len(node.args) > 5 else node.kwargs.get("training")
+        return (isinstance(value, FakeTensor) and value.dtype == torch.bfloat16 and value.device.type == "cpu"
+                and (node.target is no_training or training is False))
+
+    if not any(cpu_bf16_inference(node)
+               for graph in exported.graph_module.modules() if isinstance(graph, torch.fx.GraphModule)
+               for node in graph.graph.nodes):
+        return
+    values = {argument.name: argument.value for argument in _arguments(exported, example_inputs)}
+    for node in exported.graph.nodes:
+        if node.op != "placeholder":
+            continue
+        recorded, actual = node.meta.get("val"), values[node.name]
+        if (not isinstance(recorded, FakeTensor) or not isinstance(actual, torch.Tensor)
+                or recorded.layout != torch.strided or actual.layout != torch.strided
+                or recorded.device != actual.device or recorded.dtype != actual.dtype
+                or any(type(dim) is not int for dim in recorded.shape)
+                or recorded.shape != actual.shape):
+            continue
+        if (recorded.stride(), recorded.storage_offset()) != (actual.stride(), actual.storage_offset()):
+            node.meta["val"] = recorded.fake_mode.from_tensor(actual, static_shapes=True)
+
+
 def _convert_exported_program(
     original: Any,
     example_inputs: tuple[Any, ...],
@@ -127,6 +164,7 @@ def _convert_exported_program(
     from m2m.ir.import_fx import FXImporter
 
     sites = original_sites(original, extra_targets=decompositions or ())
+    _bind_bf16_batch_norm_layouts(original, example_inputs)
     exported = prepare_program(original, example_inputs)
     provenance = trace_sites(exported, sites)
     importer = FXImporter(func_name=func_name, dynamic_decompositions=dict(decompositions or {}))

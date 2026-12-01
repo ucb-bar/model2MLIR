@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from xdsl.dialects.builtin import (
+    BFloat16Type,
     DenseArrayBase,
     Float32Type,
     StringAttr,
@@ -3756,6 +3757,10 @@ def decompose_batch_norm_inference(operands, meta, node_name):
         return _opaque_decomp("aten__native_batch_norm_legit_no_training", operands[:1], meta,
                               "normalization", pattern_hint="batch_norm")
     elem = _t_elem(x)
+    if isinstance(elem, BFloat16Type):
+        source = getattr(_fx_arg(meta, 0), "meta", {}).get("val")
+        if source is not None and source.device.type == "cpu":
+            return _cpu_bf16_batch_norm(operands, meta, x_shape, elem, source)
     rt = TensorType(elem, list(x_shape))
 
     # Positional operands, per the aten schema. `weight` and `bias` may be absent (affine=False)
@@ -3838,6 +3843,116 @@ def decompose_batch_norm_inference(operands, meta, node_name):
         _attach_region_id(op, rid)
         op.attributes["prov.family"] = StringAttr("normalization")
     return DecompResult(ops=ops, result=cur, region_ids=[rid], pattern_hint="batch_norm")
+
+
+def _cpu_bf16_batch_norm(operands, meta, x_shape, elem, source):
+    """Form dense CPU coefficients in f32 and preserve strided BF16 rounding points."""
+    from ctypes import c_float
+
+    import torch
+    from xdsl.dialects.arith import AddfOp, CmpfOp, ConstantOp, DivfOp, ExtFOp, MulfOp, NegfOp, SelectOp, SubfOp, TruncFOp
+    from xdsl.dialects.builtin import FloatAttr, f32
+    from xdsl.dialects.math import FmaOp, SqrtOp
+
+    def unsupported():
+        return _opaque_decomp("aten__native_batch_norm_legit_no_training", operands[:1], meta,
+                              "normalization", pattern_hint="batch_norm")
+
+    slots = meta.get("_fx_ssa_args", {})
+    affine = [slots.get(1), slots.get(2)]
+    mean, var = slots.get(3), slots.get(4)
+    channel = TensorType(elem, [x_shape[1]])
+    if any(d < 0 for d in x_shape) or any(stat is None or stat.type != channel for stat in (mean, var)):
+        return unsupported()
+    eps_index = 7 if meta.get("_aten_target") == "aten.batch_norm.default" else 6
+    eps = _fx_arg(meta, eps_index, 1e-5)
+    params = (getattr(_fx_arg(meta, i), "meta", {}).get("val") for i in range(1, 5))
+    dense = (all(d > 0 for d in x_shape)
+             and any(source.is_contiguous(memory_format=fmt) for fmt in
+                     (torch.contiguous_format, torch.channels_last, torch.channels_last_3d))
+             and all(value is None or value.is_contiguous() for value in params))
+    ops = []
+    for i, value in enumerate(affine):
+        if value is not None and value.type != channel:
+            if not dense or _t_elem(value) != elem:
+                return unsupported()
+            affine[i], count = _flatten_1d(value, value.type.get_shape(), elem, ops)
+            if count != x_shape[1]:
+                return unsupported()
+    weight, bias = affine
+    channel_type = TensorType(f32, [x_shape[1]]) if dense else channel
+
+    def coefficient(args, dtype):
+        epsilon = ConstantOp(FloatAttr(c_float(eps).value, dtype))
+        adjusted = AddfOp(args[0], epsilon)
+        one = ConstantOp(FloatAttr(1., dtype))
+        root = SqrtOp(adjusted)
+        inv = DivfOp(one, root)
+        ops = [epsilon, adjusted, one, root, inv]
+        if len(args) == 2:
+            ops.append(MulfOp(inv, args[1]))
+        return ops, ops[-1].result
+
+    def affine_ops(value, scale, offset, *, subtract=False):
+        if torch.backends.cpu.get_cpu_capability() in ("AVX2", "AVX512"):
+            if subtract:
+                neg = NegfOp(value)
+                return [neg, FmaOp(neg, scale, offset)]
+            return [FmaOp(value, scale, offset)]
+        product = MulfOp(value, scale)
+        return [product, SubfOp(offset, product) if subtract else AddfOp(product, offset)]
+
+    def shift(args, dtype):
+        center, alpha, *bias = args
+        ops = [] if bias else [ConstantOp(FloatAttr(0., dtype))]
+        offset = bias[0] if bias else ops[0].result
+        ops.extend(affine_ops(center, alpha, offset, subtract=True))
+        return ops, ops[-1].result
+
+    def apply(args, dtype):
+        if dense:
+            x, alpha, beta = args
+            value = ExtFOp(x, f32)
+            ops = [value, *affine_ops(value, alpha, beta)]
+            ops.append(TruncFOp(ops[-1], dtype))
+        else:
+            x, center, inv, *affine = args
+            sub = SubfOp(x, center)
+            ops = [sub, MulfOp(sub, inv)]
+            if weight is not None:
+                ops.append(MulfOp(ops[-1], affine[0]))
+            if bias is not None:
+                ops.append(AddfOp(ops[-1], affine[-1]))
+            else:
+                zero = ConstantOp(FloatAttr(0., dtype))
+                ops.extend([zero, AddfOp(ops[-1], zero)])
+        result = ops[-1].result
+        # PyTorch DEFAULT writes 0x7fc0 on both CPU batch-norm paths.
+        isnan = CmpfOp(result, result, "uno")
+        nan = ConstantOp(FloatAttr(float("nan"), dtype))
+        ops.extend([isnan, nan, SelectOp(isnan, nan, result)])
+        return ops, ops[-1].result
+
+    x = operands[0]
+    channels = [var, weight] if dense and weight is not None else [var]
+    coeff_ops, coeff = _elementwise(channels, channel_type, coefficient, promote=True)
+    ops.extend(coeff_ops)
+    if dense:
+        inputs = [mean, coeff] if bias is None else [mean, coeff, bias]
+        shift_ops, beta = _elementwise(inputs, channel_type, shift, promote=True)
+        ops.extend(shift_ops)
+        inputs = [x, coeff, beta]
+    else:
+        inputs = [v for v in (x, mean, coeff, weight, bias) if v is not None]
+    chan_map = _channel_broadcast_map(len(x_shape))
+    maps = [_broadcast_map(x_shape, x_shape)] + [chan_map] * (len(inputs) - 1)
+    body, result = _elementwise(inputs, TensorType(elem, x_shape), apply, input_maps=maps)
+    ops.extend(body)
+    rid = _next_region_id("batch_norm")
+    for op in ops:
+        _attach_region_id(op, rid)
+        op.attributes["prov.family"] = StringAttr("normalization")
+    return DecompResult(ops=ops, result=result, region_ids=[rid], pattern_hint="batch_norm")
 
 
 def _pair_arg(value, default):
