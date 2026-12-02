@@ -39,6 +39,16 @@ logical `F8_E4M3` or `BF16` dtype. The manifest names the file for each tensor.
 | `bindings[]` | data flow between programs (below); empty for a single program |
 | `timing` | capture wall time in seconds: `build_s`, and per program `reference_and_quantize_s`, `convert_s`, `write_s` |
 
+When importing a contiguous FP32 mean along the innermost axis under the
+qualified PyTorch 2.10 DEFAULT x86 single-threaded profile, model2MLIR emits
+the source's interleaved addition order as scalar MLIR loops. Later
+lowering receives that order directly in the IR.
+
+For the qualified oneDNN 3.7.1 AVX512 BF16 matrix-vector profile, model2MLIR
+also emits the source's pair order and FP32 partial sums. Each pair adds
+the high element before the low element. Each 512-element block starts a
+new partial sum and the result rounds to BF16 after combining those sums.
+
 Each `programs[]` entry:
 
 | Field | Meaning |

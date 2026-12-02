@@ -904,9 +904,18 @@ def decompose_mm(
     node_name: str,
 ) -> DecompResult:
     """Decompose aten.mm.default(a, b) -> linalg.matmul."""
+    from m2m.ir.cpu_reduction import avx512_bf16_matvec, has_avx512_bf16_matvec_profile
+
     val: Any = meta["val"]
     shape = _static_shape(val.shape)
-    ops, result = _matmul_opmath_2d(operands[0], operands[1], shape[0], shape[1], _t_elem(operands[0]))
+    lhs, rhs = operands
+    lhs_source, rhs_source = (getattr(_fx_arg(meta, i), "meta", {}).get("val") for i in (0, 1))
+    elem = _t_elem(lhs)
+    if has_avx512_bf16_matvec_profile(lhs_source, rhs_source):
+        ops, result = _elementwise([], TensorType(elem, shape),
+                                   avx512_bf16_matvec(lhs, rhs, lhs.type.get_shape()[-1]))
+    else:
+        ops, result = _matmul_opmath_2d(lhs, rhs, shape[0], shape[1], elem)
     rid = _next_region_id("matmul")
     for op in ops:
         _attach_region_id(op, rid)
@@ -2254,7 +2263,15 @@ def decompose_mean_dim(operands, meta, node_name):
         dims = list(dims)
     dims = [d % len(in_shape) for d in dims]
 
-    ops, summ, rsh = _reduce(x, in_shape, dims, 0.0, AddfOp, elem)
+    from m2m.ir.cpu_reduction import default_x86_inner_sum, has_default_x86_sum_profile
+
+    source = getattr(_fx_arg(meta, 0), "meta", {}).get("val")
+    if (dims == [len(in_shape) - 1] and in_shape[-1] >= 8
+            and has_default_x86_sum_profile(source) and val.dtype == source.dtype):
+        rsh = in_shape[:-1]
+        ops, summ = _elementwise([], TensorType(elem, rsh), default_x86_inner_sum(x, in_shape))
+    else:
+        ops, summ, rsh = _reduce(x, in_shape, dims, 0.0, AddfOp, elem)
     count = 1
     for d in dims:
         count *= in_shape[d]
