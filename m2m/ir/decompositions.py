@@ -1855,7 +1855,16 @@ def decompose_native_layer_norm(operands, meta, node_name):
     bias = operands[2] if len(operands) >= 3 and isinstance(operands[2].type, TensorType) else None
     x = operands[0]
     in_shape = _shape_of(x)
-    built = build_layer_norm_body(x, weight, bias, eps=eps, k=k)
+    from m2m.ir.cpu_reduction import default_x86_bf16_layer_norm, has_default_x86_layer_norm_profile
+
+    sources = [getattr(_fx_arg(meta, i), "meta", {}).get("val") for i in (0, 2, 3)]
+    built = None
+    if (k == 1 and in_shape is not None and all(d >= 0 for d in in_shape)
+            and has_default_x86_layer_norm_profile(*sources)
+            and (weight is None) == (sources[1] is None) and (bias is None) == (sources[2] is None)):
+        built = default_x86_bf16_layer_norm(x, weight, bias, eps)
+    if built is None:
+        built = build_layer_norm_body(x, weight, bias, eps=eps, k=k)
     if built is None:
         return _opaque_decomp("aten_native_layer_norm", operands, meta, "layer_norm", pattern_hint="layer_norm")
     ops, res = built
@@ -2030,7 +2039,18 @@ def decompose_softmax(operands, meta, node_name):
     """aten._softmax(input, dim, _) -> max/sub/exp/sum/div (family: softmax)."""
     x = operands[0]
     in_shape = _shape_of(x)
-    built = build_softmax_body(x, dim=_fx_arg(meta, 1, -1))
+    from m2m.ir.cpu_reduction import default_x86_softmax, has_default_x86_softmax_profile
+
+    dim = _fx_arg(meta, 1, -1)
+    source = getattr(_fx_arg(meta, 0), "meta", {}).get("val")
+    built = None
+    result = meta.get("val")
+    if (in_shape and all(d >= 0 for d in in_shape) and int(dim) % len(in_shape) == len(in_shape) - 1
+            and getattr(result, "dtype", None) == getattr(source, "dtype", None)
+            and has_default_x86_softmax_profile(source)):
+        built = default_x86_softmax(x)
+    if built is None:
+        built = build_softmax_body(x, dim=dim)
     if built is None:
         return _opaque_decomp("aten_softmax", operands, meta, "softmax", pattern_hint="softmax")
     ops, res = built

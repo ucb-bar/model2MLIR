@@ -49,6 +49,16 @@ also emits the source's pair order and FP32 partial sums. Each pair adds
 the high element before the low element. Each 512-element block starts a
 new partial sum and the result rounds to BF16 after combining those sums.
 
+Under the same DEFAULT profile, a BF16 LayerNorm over the innermost axis
+follows the source's moment order. Each 16-element vector is read as two
+eight-lane FP32 halves, and Welford updates run in chunks of 16 vectors.
+The halves merge into a cascade stack, and the eight lanes merge last. The
+output is `((x * rstd + (-rstd * mean)) * gamma + beta)`, rounded once to
+BF16. A contiguous FP32 softmax over the innermost axis sums its
+exponentials in eight interleaved lanes and adds the lanes in order. It
+then multiplies each exponential by the FP32 reciprocal of the sum. Every
+multiply-add in both rounds twice, as in the DEFAULT build.
+
 Each `programs[]` entry:
 
 | Field | Meaning |
