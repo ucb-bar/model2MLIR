@@ -1,0 +1,125 @@
+{
+  "numerical_semantics": "independent atlas_ref MXU0 qlinear with source FP8 bytes, fixed E8M0 exponents, BF16 accumulate/readout and optional BF16 bias after cast; compare against TorchAO FP32 Linear",
+  "records": [
+    {
+      "activation_code": 122,
+      "atlas_independent_output_bf16_sha256": "ce14e1ca93daf3354f6063cae633629b6432c1dfb467a790ec5bdaf0e09b525a",
+      "bias_bf16_sha256": "babc6d07223fc73c3ae712d5dfc42aab825d748dda571abfad09973ba0d1a9f1",
+      "equal_bf16_words": 116,
+      "label": "vision_q",
+      "max_abs": 0.10088825225830078,
+      "mean_abs": 0.014919337816536427,
+      "mnk": [
+        32,
+        32,
+        768
+      ],
+      "relative_rmse_std": 0.020976135344803394,
+      "rmse": 0.02082581226946262,
+      "site": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj",
+      "source_fixture_sha256": "30770ba381cff1defa9d0ce2504790762ff897acae01bc5a8e97dcc7b764376c",
+      "source_graph": {
+        "activation_clamp": {
+          "line_sha256": "62f336d26453262c019d78e059e435948111d5aa73a49a9d665303e8cd445c66",
+          "region_id": "minmax_2"
+        },
+        "activation_fp8_cast": {
+          "line_sha256": "bf0de0e3f2fd2097f54ead5ac00a614d1dcf6d55b4a160b594c1e0d29a52e302",
+          "region_id": "dtype_cast_3"
+        },
+        "contraction": {
+          "line_sha256": "d38163fca1a928c9a211b5cbffc20b493eb2122e35d13c0f514bdda4eb1fb9a6",
+          "region_id": "matmul_0"
+        }
+      },
+      "source_input_fp8_sha256": "0f7b250cc16a41c4f714c3568e134cedc501e3a2a6c78f3e5a90f3e92f73be8a",
+      "source_output_f32_sha256": "b5f023de6a2424160a82d487b0f66c2f51cb8d1cffa46a38eed243d2d184e186",
+      "source_stage": "prefix_encode",
+      "source_std": 0.9928336143493652,
+      "source_weight_fp8_sha256": "729b104bbf61e02f455745bdf730a3a4fb3bd42b8396d4eff7be83c2a1ec6519",
+      "total_outputs": 1024,
+      "weight_code": 117
+    },
+    {
+      "activation_code": 121,
+      "atlas_independent_output_bf16_sha256": "868d00775d35cfc34c5a83cb8dd27fcd6c3cb56891d589b22134aba4d1acd2ae",
+      "bias_bf16_sha256": null,
+      "equal_bf16_words": 86,
+      "label": "language_q",
+      "max_abs": 0.1182718276977539,
+      "mean_abs": 0.012857208959758282,
+      "mnk": [
+        32,
+        32,
+        960
+      ],
+      "relative_rmse_std": 0.022822970847407066,
+      "rmse": 0.0189279369137141,
+      "site": "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.q_proj",
+      "source_fixture_sha256": "71af925cb6dfaa2077d3682541ef828c0e856394997007458a00dde38d58f236",
+      "source_graph": {
+        "activation_clamp": {
+          "line_sha256": "9ea3c16cb8583bf5a81455df8f7e01595137e00f5f2a3ac3cca6084721354936",
+          "region_id": "minmax_76"
+        },
+        "activation_fp8_cast": {
+          "line_sha256": "0b49550612689861bcf3eb692278e24a32e5d098e0d52c2167aeb0545bbea86f",
+          "region_id": "dtype_cast_447"
+        },
+        "contraction": {
+          "line_sha256": "6581f58ce80f1e7e81d2d129d08463ccbbded0a61c58ea9fc319790406f6d1fd",
+          "region_id": "matmul_98"
+        }
+      },
+      "source_input_fp8_sha256": "a32a4b509ab0d3632b26dd9af2ba5091d6aa9bc719ed2b8114b19a087a178358",
+      "source_output_f32_sha256": "91e38235996b71cd9c61cbbfbffeecb2894ea8401c1942a862663c26955e9eb5",
+      "source_stage": "prefix_encode",
+      "source_std": 0.8293371200561523,
+      "source_weight_fp8_sha256": "0550d7a558e0dce956db6b62e8e0d41c44a9a921075d81c9840487bbdac6eafa",
+      "total_outputs": 1024,
+      "weight_code": 121
+    },
+    {
+      "activation_code": 121,
+      "atlas_independent_output_bf16_sha256": "d3aa163160f7bf301198a1e63516ef0f70bf7c59dd0aca94b314bcec4a34f5ac",
+      "bias_bf16_sha256": null,
+      "equal_bf16_words": 75,
+      "label": "expert_q",
+      "max_abs": 0.149871826171875,
+      "mean_abs": 0.017599578946828842,
+      "mnk": [
+        32,
+        32,
+        720
+      ],
+      "relative_rmse_std": 0.025615037393663508,
+      "rmse": 0.02552853641766276,
+      "site": "vlm_with_expert.lm_expert.layers.0.self_attn.q_proj",
+      "source_fixture_sha256": "ebc95e1db5fd7763f63a18ac897f87833ede1493d6093b5d1206a33eb859274d",
+      "source_graph": {
+        "activation_clamp": {
+          "line_sha256": "4506867b1db238b3e747959bd027fd3151117aaa1779e85de0c5ab36e70f9e6a",
+          "region_id": "minmax_3"
+        },
+        "activation_fp8_cast": {
+          "line_sha256": "4b9c561f21d19b176444bf7c745a9fb497ed6de69401b4962e615adc54386ac6",
+          "region_id": "dtype_cast_23"
+        },
+        "contraction": {
+          "line_sha256": "f349bfe2cc04d1d9b34e7a940f9293c8ff6ea064f47a42f249a82bc2ad45d682",
+          "region_id": "matmul_3"
+        }
+      },
+      "source_input_fp8_sha256": "1a73278342cc1b03b9707701bf4f167304002810dc61f69fa32c91cb4fc28790",
+      "source_output_f32_sha256": "4878cfdd2278c212e18702a180882e3ca069fd03b399eca39dd6af4600e9a08c",
+      "source_stage": "flow_denoise",
+      "source_std": 0.9966230392456055,
+      "source_weight_fp8_sha256": "06ca45d3080fc64a160a23044a9f1f52b63294236c4ec6b2898d30aa12539e65",
+      "total_outputs": 1024,
+      "weight_code": 115
+    }
+  ],
+  "schema": "smolvla.atlas_source_vs_independent_bf16_panels.v1",
+  "scope": "source_value_first32x32_panels_not_compiled_device_or_full_model",
+  "source_audit_sha256": "36607c0eab86084c448be4b9a27d2fd69cab94764ee13f493b0af96450b6b553"
+}

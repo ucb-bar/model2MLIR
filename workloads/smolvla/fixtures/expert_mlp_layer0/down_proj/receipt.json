@@ -1,0 +1,84 @@
+{
+  "schema": "smolvla.atlas_expert_projection_tile.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "module": "vlm_with_expert.lm_expert.layers.0.mlp.down_proj",
+  "full_mnk": [
+    50,
+    720,
+    2048
+  ],
+  "tile_mnk": [
+    32,
+    32,
+    2048
+  ],
+  "k_panels": 64,
+  "initial_e8m0_codes": [
+    121,
+    115
+  ],
+  "activation_e8m0_code": 122,
+  "weight_e8m0_code": 116,
+  "bias_present": false,
+  "torchao_full_projection_drift": {
+    "mean_absolute": 0.003952746745198965,
+    "max_absolute": 0.023732811212539673
+  },
+  "fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
+  "arrays": {
+    "source_activation_bf16_words": {
+      "shape": [
+        64,
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "bd55af1e3e53b00c6d69d1f1caeb0c165c5780a1c8dcc5f962efa2d7c3dcff41"
+    },
+    "activation_fp8": {
+      "shape": [
+        64,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "37b0101c7657ddfdcf3b8d996c7314120b645b42148d5e6ddd1e4ac216379605"
+    },
+    "weight_fp8": {
+      "shape": [
+        64,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "fc383846030fe750ab9575c8d3ce93bb9dd2ff4341759a35dad59f2c216369ca"
+    },
+    "source_output_float32": {
+      "shape": [
+        32,
+        32
+      ],
+      "dtype": "float32",
+      "sha256": "9dda696d8c9efc7f0a1f83028b7fc1fd93e1fd2b2325748e942a312aaba2503e"
+    },
+    "source_gate_output_float32": {
+      "shape": [
+        32,
+        2048
+      ],
+      "dtype": "float32",
+      "sha256": "8d65eb4e05fb664ba84d3cfa31511c3dab0b30a4bfc0e88d809887054462ea30"
+    },
+    "source_up_output_float32": {
+      "shape": [
+        32,
+        2048
+      ],
+      "dtype": "float32",
+      "sha256": "2e432bc1887e2c97957aa5f5900d21d2d5af65cf5952a62459fc5f2f32f66178"
+    }
+  },
+  "activation_origin": "source module boundary staged to VMEM for offline qualification",
+  "quantization": "TorchAO Atlas E4M3, E8M0 codes; MXU0 finite normal domain enforced",
+  "fp8_code_checks": "exact TorchAO versus independent ml_dtypes E4M3 pack across complete selected activation and weight tile"
+}

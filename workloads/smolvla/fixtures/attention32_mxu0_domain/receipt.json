@@ -1,0 +1,365 @@
+{
+  "schema": "smolvla.atlas_expert_attention_panels.v1",
+  "evidence": "seeded_pretrained_source_torchao_fp8_and_host_format_oracle_not_device_execution",
+  "checkpoint": "lerobot/smolvla_base",
+  "checkpoint_revision": "c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "backbone_revision": "7b375e1b73b11138ff12fe22c8f2822d8fe03467",
+  "backbone_safetensors_sha256": "b9bfd456c9472c0acd5719d6e514c4b859891af205ee1a736552fd3497b8b0c3",
+  "seed": 0,
+  "source_stage": "flow_denoise",
+  "source_call": "first QK and PV matmul in the first flow step",
+  "source_stage_inputs": [
+    {
+      "shape": [
+        1,
+        113
+      ],
+      "dtype": "torch.bool",
+      "sha256": "dc5e8f8d54bc280b146c76c1cf53581bbd5e073ccaf212aca935d3aff63f6bce"
+    },
+    {
+      "shape": [
+        2,
+        16,
+        1,
+        113,
+        5,
+        64
+      ],
+      "dtype": "torch.float32",
+      "sha256": "e23a5c316592018ccba27940b9074c40dff46acc3417778b683758c353b4c56d"
+    },
+    {
+      "shape": [
+        1,
+        50,
+        32
+      ],
+      "dtype": "torch.float32",
+      "sha256": "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+    },
+    {
+      "shape": [
+        1
+      ],
+      "dtype": "torch.float32",
+      "sha256": "e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c"
+    }
+  ],
+  "generator_sha256": "bcf856f73cb7f22579dd0a7b8c2dee145b5b2552340a7871cfe44a5eea04ffb6",
+  "source_case_manifest_sha256": "48e79d41d71ce4744e73ecfc3795a0cb50a881c91e0832a955bf270468c0dddf",
+  "package_versions": {
+    "torch": "2.10.0+cu128",
+    "torchao": "0.15.0",
+    "numpy": "2.2.6",
+    "ml_dtypes": "0.6.0"
+  },
+  "target_domain": "mxu0_capped",
+  "mxu0_fp8_admitted": "0,8..119,136..247",
+  "panels": {
+    "qk": {
+      "source_op": "aten.matmul.default",
+      "source_input_shapes": [
+        [
+          1,
+          15,
+          50,
+          64
+        ],
+        [
+          1,
+          15,
+          64,
+          163
+        ]
+      ],
+      "source_output_shape": [
+        1,
+        15,
+        50,
+        163
+      ],
+      "source_full_output": {
+        "shape": [
+          1,
+          15,
+          50,
+          163
+        ],
+        "dtype": "torch.float32",
+        "sha256": "cfdd8c579162e00b3b7eb091cde954a7ae6054d65bbbc7627de017295da42414"
+      },
+      "head": 0,
+      "query_rows": [
+        0,
+        32
+      ],
+      "output_columns": [
+        0,
+        32
+      ],
+      "reduction_range": [
+        0,
+        32
+      ],
+      "panel_mnk": [
+        32,
+        32,
+        32
+      ],
+      "lhs": {
+        "initial_e8m0_code": 120,
+        "e8m0_code": 121,
+        "source_amax": 3.393052101135254,
+        "source": {
+          "shape": [
+            50,
+            64
+          ],
+          "dtype": "torch.float32",
+          "sha256": "6c00db2b9922ad6189803f49b1b3b4c15278b1e3081537dd1b9d2b8cab337986"
+        },
+        "source_fp32_sha256": "6c00db2b9922ad6189803f49b1b3b4c15278b1e3081537dd1b9d2b8cab337986",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      },
+      "rhs": {
+        "initial_e8m0_code": 121,
+        "e8m0_code": 121,
+        "source_amax": 3.75337553024292,
+        "source": {
+          "shape": [
+            64,
+            163
+          ],
+          "dtype": "torch.float32",
+          "sha256": "c4085f7fbd48f1eb5f16c9b76b873db13fa2a88ca60a65699ed830d32bc53247"
+        },
+        "source_fp32_sha256": "c4085f7fbd48f1eb5f16c9b76b873db13fa2a88ca60a65699ed830d32bc53247",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      },
+      "output_e8m0_exponent": -12,
+      "format_only_partial_error": {
+        "mean_absolute": 0.11581258475780487,
+        "max_absolute": 0.6389083862304688,
+        "source_partial_max_absolute": 15.68552303314209
+      },
+      "source_full_output_slice": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "torch.float32",
+        "sha256": "19ffb720a096bbf96607a4d4065b537bf362ce1c1a865603a725367026adbaf3"
+      },
+      "arrays": {
+        "qk_lhs_fp8": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "uint8",
+          "sha256": "67fa51113f1cef7fca5c2b85dd80ad8b14a55ba075147cfc252a75f451561a58"
+        },
+        "qk_rhs_fp8": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "uint8",
+          "sha256": "d0a363f2dee827d075cde6b365b21e9ac1a7855aece97eff42d45fbe97f57743"
+        },
+        "qk_source_lhs_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "8af7294d7123e8490717d2adc2d9e0fa1ee0610d04db1f6289745f9344f15941"
+        },
+        "qk_source_rhs_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "d262f686767453d6e1d6f241a1a2e1bd94c54121013927178fab7c1b03796f3e"
+        },
+        "qk_source_partial_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "f65d3accf030adf8a36b1c7c5d0b9d90c4d0a457932c0fc2deeaa8a792e3ee0b"
+        },
+        "qk_format_partial_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "df4553c206f22cf9807bccd85ffbb1c9b808e7c54621ff68579740c0d9966cff"
+        }
+      }
+    },
+    "pv": {
+      "source_op": "aten.matmul.default",
+      "source_input_shapes": [
+        [
+          1,
+          15,
+          50,
+          163
+        ],
+        [
+          1,
+          15,
+          163,
+          64
+        ]
+      ],
+      "source_output_shape": [
+        1,
+        15,
+        50,
+        64
+      ],
+      "source_full_output": {
+        "shape": [
+          1,
+          15,
+          50,
+          64
+        ],
+        "dtype": "torch.float32",
+        "sha256": "8cca0ce25639d52f3e6ee4adf63db99d9122e8d8709c65275b72f3849541560c"
+      },
+      "head": 0,
+      "query_rows": [
+        0,
+        32
+      ],
+      "output_columns": [
+        0,
+        32
+      ],
+      "reduction_range": [
+        0,
+        32
+      ],
+      "panel_mnk": [
+        32,
+        32,
+        32
+      ],
+      "lhs": {
+        "initial_e8m0_code": 116,
+        "e8m0_code": 117,
+        "source_amax": 0.19639620184898376,
+        "source": {
+          "shape": [
+            50,
+            163
+          ],
+          "dtype": "torch.float32",
+          "sha256": "c9e6a77d388e3050568170fa7618594c9ea78ecfa293a7a0b0a6e01223cabdae"
+        },
+        "source_fp32_sha256": "c9e6a77d388e3050568170fa7618594c9ea78ecfa293a7a0b0a6e01223cabdae",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      },
+      "rhs": {
+        "initial_e8m0_code": 120,
+        "e8m0_code": 121,
+        "source_amax": 2.3683416843414307,
+        "source": {
+          "shape": [
+            163,
+            64
+          ],
+          "dtype": "torch.float32",
+          "sha256": "4f5553b3aff8a5c66d1d20bc52bb648cfe45413fdb7e242244cfff0c5a27a962"
+        },
+        "source_fp32_sha256": "4f5553b3aff8a5c66d1d20bc52bb648cfe45413fdb7e242244cfff0c5a27a962",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      },
+      "output_e8m0_exponent": -16,
+      "format_only_partial_error": {
+        "mean_absolute": 1.7520943629278918e-06,
+        "max_absolute": 1.1297059245407581e-05,
+        "source_partial_max_absolute": 0.0010500644566491246
+      },
+      "source_full_output_slice": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "torch.float32",
+        "sha256": "997855b0169b3fd1598b8179934696e513d534ebb98ad75817c1b53953167b5e"
+      },
+      "arrays": {
+        "pv_lhs_fp8": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "uint8",
+          "sha256": "281ea02e343393329bccefca7a86ea44a58bb19e64fcb63967c716a69e1a1aaf"
+        },
+        "pv_rhs_fp8": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "uint8",
+          "sha256": "c194d2d7234570e20c52e59d5e4bc342a4a3e15eafa16c79228e858d410d969e"
+        },
+        "pv_source_lhs_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "b3ded3a08a02b890e2dde63cd9bebb4524052aa9d1234f866a06895fe60602df"
+        },
+        "pv_source_rhs_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "f952c89f0e5a4f36b02cfd46602b772c025fcd07dcc7264888cb625dbc1a3262"
+        },
+        "pv_source_partial_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "d725d779b75f6d1adc0ae8ce4cc3d9266e7b161dc3b2313a798684b5f920611d"
+        },
+        "pv_format_partial_fp32": {
+          "shape": [
+            32,
+            32
+          ],
+          "dtype": "float32",
+          "sha256": "e75a3e08ad6051bb90c775fcf5bc5e7e68d5efbc39895ddc6177b7b33fcb407e"
+        }
+      }
+    }
+  },
+  "fixture_sha256": "7e33a9bb839937c7b4b61b8c6c1bfb8e492764ccfd988e632f89a454a1a9bca0",
+  "intended_runtime_contract": "Atlas packs Q/P activations and K/V at contraction boundaries, computes QK, scale/mask/softmax and PV on device; no host numerical bridge",
+  "limitations": [
+    "Each 32x32x32 tile is a partial contraction, not a full QK or PV output.",
+    "PV lhs is the pretrained source softmax probability, not an Atlas-quantized QK/VPU result.",
+    "Scale admission was checked for selected head-0 operands, not every head or model layer.",
+    "Format oracle does not model MXU accumulation order, BF16 rounding, mask, or softmax.",
+    "No compilation, target lowering, board execution, or utilization measurement is claimed."
+  ]
+}

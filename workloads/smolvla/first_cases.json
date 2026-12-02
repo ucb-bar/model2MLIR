@@ -1,0 +1,727 @@
+{
+  "schema": "smolvla.atlas_first_cases.v1",
+  "evidence": "pretrained_eager_geometry_and_unquantized_model2mlir_capture_not_device_execution",
+  "checkpoint": "lerobot/smolvla_base",
+  "checkpoint_revision": "c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "backbone_revision": "7b375e1b73b11138ff12fe22c8f2822d8fe03467",
+  "backbone_safetensors_sha256": "b9bfd456c9472c0acd5719d6e514c4b859891af205ee1a736552fd3497b8b0c3",
+  "seed": 0,
+  "geometry_sha256": "f13bcd5db0d07401f6bf9b8d6ed45203105107fb2c67b72f27995280f069e247",
+  "stage_inputs": {
+    "prefix_encode": [
+      {
+        "shape": [
+          1,
+          3,
+          512,
+          512
+        ],
+        "dtype": "torch.float32",
+        "sha256": "ca7c3f1f33c4ebf3349f90c12cd447d08a343c733db6a3dc859b55280700aaba"
+      },
+      {
+        "shape": [
+          1
+        ],
+        "dtype": "torch.bool",
+        "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+      },
+      {
+        "shape": [
+          1,
+          48
+        ],
+        "dtype": "torch.int64",
+        "sha256": "fe86067f8fa617b954ec321e2b831c072ee591d261d6384978a2ca7ccbe12800"
+      },
+      {
+        "shape": [
+          1,
+          48
+        ],
+        "dtype": "torch.bool",
+        "sha256": "5bf90435cd45d0475cbb0ace7e7e3a672ed2a3a4984ad3e8624d8878725a9c2e"
+      },
+      {
+        "shape": [
+          1,
+          32
+        ],
+        "dtype": "torch.float32",
+        "sha256": "cd14a861b24c38d638c8d4283c4b31efeed97603a2816166c5a336904b68d7cb"
+      }
+    ],
+    "flow_denoise": [
+      {
+        "shape": [
+          1,
+          113
+        ],
+        "dtype": "torch.bool",
+        "sha256": "dc5e8f8d54bc280b146c76c1cf53581bbd5e073ccaf212aca935d3aff63f6bce"
+      },
+      {
+        "shape": [
+          2,
+          16,
+          1,
+          113,
+          5,
+          64
+        ],
+        "dtype": "torch.float32",
+        "sha256": "e23a5c316592018ccba27940b9074c40dff46acc3417778b683758c353b4c56d"
+      },
+      {
+        "shape": [
+          1,
+          50,
+          32
+        ],
+        "dtype": "torch.float32",
+        "sha256": "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+      },
+      {
+        "shape": [
+          1
+        ],
+        "dtype": "torch.float32",
+        "sha256": "e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c"
+      }
+    ],
+    "action_decode": [
+      {
+        "shape": [
+          1,
+          50,
+          32
+        ],
+        "dtype": "torch.float32",
+        "sha256": "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+      }
+    ]
+  },
+  "graph_inventory": {
+    "prefix_encode": {
+      "mlir_sha256": "1547d91f7a667bbc3d4791c2bc89489837cf87a484440df7718aca3806bdcd74",
+      "lowered_operation_counts": {
+        "arith.addf": 453,
+        "arith.addi": 14,
+        "arith.andi": 3,
+        "arith.cmpf": 17,
+        "arith.cmpi": 7,
+        "arith.constant": 831,
+        "arith.divf": 161,
+        "arith.extui": 5,
+        "arith.index_cast": 8,
+        "arith.maximumf": 40,
+        "arith.mulf": 527,
+        "arith.muli": 5,
+        "arith.negf": 16,
+        "arith.select": 46,
+        "arith.sitofp": 34,
+        "arith.subf": 85,
+        "arith.subi": 1,
+        "arith.xori": 12,
+        "linalg.fill": 73,
+        "linalg.generic": 1475,
+        "linalg.index": 9,
+        "linalg.matmul": 187,
+        "linalg.reduce": 154,
+        "linalg.transpose": 329,
+        "math.cos": 32,
+        "math.exp": 44,
+        "math.powf": 32,
+        "math.rsqrt": 58,
+        "math.sin": 32,
+        "math.tanh": 12,
+        "tensor.collapse_shape": 1108,
+        "tensor.concat": 53,
+        "tensor.dim": 1,
+        "tensor.empty": 1850,
+        "tensor.expand_shape": 1146,
+        "tensor.extract": 8,
+        "tensor.extract_slice": 130,
+        "tensor.insert": 2,
+        "tensor.insert_slice": 64,
+        "tensor.splat": 592
+      },
+      "source_aten_region_counts": {
+        "aten._softmax.default": 28,
+        "aten._to_copy.default": 33,
+        "aten.add.Tensor": 124,
+        "aten.addmm.default": 146,
+        "aten.amax.default": 12,
+        "aten.arange.start_step": 3,
+        "aten.bitwise_and.Tensor": 3,
+        "aten.bitwise_not.default": 12,
+        "aten.bmm.default": 56,
+        "aten.bucketize.Tensor": 2,
+        "aten.cat.default": 53,
+        "aten.clamp.default": 2,
+        "aten.convolution.default": 1,
+        "aten.copy.default": 64,
+        "aten.cos.default": 32,
+        "aten.cumsum.default": 2,
+        "aten.div.Tensor": 32,
+        "aten.embedding.default": 2,
+        "aten.eq.Scalar": 12,
+        "aten.expand.default": 147,
+        "aten.full.default": 4,
+        "aten.ge.Scalar": 1,
+        "aten.gelu.default": 12,
+        "aten.index.Tensor": 2,
+        "aten.index_put.default": 1,
+        "aten.le.Tensor": 1,
+        "aten.mean.dim": 33,
+        "aten.mm.default": 113,
+        "aten.mul.Tensor": 293,
+        "aten.native_layer_norm.default": 25,
+        "aten.pow.Scalar": 32,
+        "aten.pow.Tensor_Scalar": 33,
+        "aten.reciprocal.default": 2,
+        "aten.rsqrt.default": 33,
+        "aten.scalar_tensor.default": 40,
+        "aten.select.int": 2,
+        "aten.sigmoid.default": 16,
+        "aten.sin.default": 32,
+        "aten.slice.Tensor": 64,
+        "aten.slice_scatter.default": 64,
+        "aten.split_with_sizes.default": 32,
+        "aten.sub.Tensor": 33,
+        "aten.sum.dim_IntList": 2,
+        "aten.unsqueeze.default": 198,
+        "aten.view.default": 790,
+        "aten.where.self": 40
+      },
+      "batch_matmul_shapes": [
+        {
+          "lhs": "tensor<12x1024x1024xf32>",
+          "rhs": "tensor<12x1024x64xf32>",
+          "result": "tensor<12x1024x64xf32>",
+          "calls": 12
+        },
+        {
+          "lhs": "tensor<12x1024x64xf32>",
+          "rhs": "tensor<12x64x1024xf32>",
+          "result": "tensor<12x1024x1024xf32>",
+          "calls": 12
+        },
+        {
+          "lhs": "tensor<15x113x113xf32>",
+          "rhs": "tensor<15x113x64xf32>",
+          "result": "tensor<15x113x64xf32>",
+          "calls": 16
+        },
+        {
+          "lhs": "tensor<15x113x64xf32>",
+          "rhs": "tensor<15x64x113xf32>",
+          "result": "tensor<15x113x113xf32>",
+          "calls": 16
+        }
+      ]
+    },
+    "flow_denoise": {
+      "mlir_sha256": "6d582879e738d9a6dd2261dd23e228b90c8970f6e70d153ddfa5ddeb51d50597",
+      "lowered_operation_counts": {
+        "arith.addf": 195,
+        "arith.addi": 4,
+        "arith.andi": 9,
+        "arith.cmpf": 1,
+        "arith.cmpi": 27,
+        "arith.constant": 442,
+        "arith.divf": 91,
+        "arith.divui": 1,
+        "arith.extf": 2,
+        "arith.extui": 2,
+        "arith.index_cast": 9,
+        "arith.maximumf": 16,
+        "arith.mulf": 308,
+        "arith.muli": 2,
+        "arith.negf": 17,
+        "arith.ori": 8,
+        "arith.remui": 1,
+        "arith.select": 34,
+        "arith.sitofp": 26,
+        "arith.subf": 41,
+        "arith.subi": 11,
+        "arith.truncf": 2,
+        "linalg.fill": 4,
+        "linalg.generic": 869,
+        "linalg.index": 11,
+        "linalg.matmul": 116,
+        "linalg.reduce": 66,
+        "linalg.transpose": 196,
+        "math.cos": 25,
+        "math.exp": 33,
+        "math.powf": 25,
+        "math.rsqrt": 33,
+        "math.sin": 25,
+        "scf.if": 1,
+        "tensor.collapse_shape": 792,
+        "tensor.concat": 45,
+        "tensor.empty": 1062,
+        "tensor.expand_shape": 836,
+        "tensor.extract": 2,
+        "tensor.extract_slice": 177,
+        "tensor.insert": 2,
+        "tensor.insert_slice": 48,
+        "tensor.splat": 363
+      },
+      "source_aten_region_counts": {
+        "aten._softmax.default": 16,
+        "aten._to_copy.default": 27,
+        "aten.add.Tensor": 93,
+        "aten.addmm.default": 8,
+        "aten.arange.start_step": 1,
+        "aten.bitwise_and.Tensor": 1,
+        "aten.bmm.default": 32,
+        "aten.cat.default": 45,
+        "aten.copy.default": 48,
+        "aten.cos.default": 25,
+        "aten.cumsum.default": 2,
+        "aten.div.Tensor": 24,
+        "aten.expand.default": 99,
+        "aten.full.default": 1,
+        "aten.le.Tensor": 1,
+        "aten.lt.Scalar": 1,
+        "aten.mean.dim": 33,
+        "aten.min.dim": 8,
+        "aten.mm.default": 112,
+        "aten.mul.Tensor": 244,
+        "aten.pow.Scalar": 25,
+        "aten.pow.Tensor_Scalar": 33,
+        "aten.reciprocal.default": 1,
+        "aten.rsqrt.default": 33,
+        "aten.scalar_tensor.default": 16,
+        "aten.select.int": 64,
+        "aten.sigmoid.default": 17,
+        "aten.sin.default": 25,
+        "aten.slice.Tensor": 65,
+        "aten.slice_scatter.default": 48,
+        "aten.split_with_sizes.default": 24,
+        "aten.sub.Tensor": 35,
+        "aten.sum.dim_IntList": 1,
+        "aten.unsqueeze.default": 154,
+        "aten.view.default": 536,
+        "aten.where.self": 17
+      },
+      "batch_matmul_shapes": [
+        {
+          "lhs": "tensor<15x50x113xf32>",
+          "rhs": "tensor<15x113x64xf32>",
+          "result": "tensor<15x50x64xf32>",
+          "calls": 8
+        },
+        {
+          "lhs": "tensor<15x50x163xf32>",
+          "rhs": "tensor<15x163x64xf32>",
+          "result": "tensor<15x50x64xf32>",
+          "calls": 8
+        },
+        {
+          "lhs": "tensor<15x50x64xf32>",
+          "rhs": "tensor<15x64x113xf32>",
+          "result": "tensor<15x50x113xf32>",
+          "calls": 8
+        },
+        {
+          "lhs": "tensor<15x50x64xf32>",
+          "rhs": "tensor<15x64x163xf32>",
+          "result": "tensor<15x50x163xf32>",
+          "calls": 8
+        }
+      ]
+    },
+    "action_decode": {
+      "mlir_sha256": "b622d78d4dfea37a3ff567b4d114b3fd1abc9aeb23a24ef3029eade2a8131ff4",
+      "lowered_operation_counts": {},
+      "source_aten_region_counts": {},
+      "batch_matmul_shapes": []
+    }
+  },
+  "first_cases": [
+    {
+      "id": "expert_gate_projection",
+      "stage": "flow_denoise",
+      "source": {
+        "stage": "flow_denoise",
+        "module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+        "op": "Linear",
+        "input_shape": [
+          1,
+          50,
+          720
+        ],
+        "output_shape": [
+          1,
+          50,
+          2048
+        ],
+        "mnk": [
+          50,
+          2048,
+          720
+        ],
+        "weight_dtype": "torch.float32",
+        "initial_e8m0_codes": {
+          "activation": 121,
+          "weight": 115,
+          "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+          "activation_amax": 4.926080226898193,
+          "weight_amax": 0.06640625
+        }
+      },
+      "board_scope": "one or more bounded 32x32 panels before full geometry",
+      "quantization_boundary": {
+        "status": "refusal_until_qualified",
+        "source_weights": "pretrained floating checkpoint; no FP8 codes in this capture",
+        "required_weight": "Atlas TorchAO E4M3 codes with explicit E8M0 scale; preserve codes and scale through Merlin and Atlas-MLIR",
+        "required_activation": "quantize at the device contraction boundary with VPU BF16-to-FP8 pack; record the selected E8M0 scale",
+        "host_numeric_policy": "RoPE preparation only; any other host numerical fallback refuses a device-layer claim",
+        "intermediate_policy": "keep connected operations device-resident; enumerate and time every unavoidable host transfer",
+        "weight_fp8_codes_present": false,
+        "activation_scale_selected": false,
+        "ready_for_atlas_compile": false,
+        "qualified_panel": {
+          "fixture": "fixtures/gate32/panel.npz",
+          "receipt": "fixtures/gate32/receipt.json",
+          "fixture_sha256": "6b9454ec6d25b2e5bf86ab8b67968ea4877496b7ca11523bf499f6326cc585ab",
+          "activation_e8m0_code": 121,
+          "weight_e8m0_code": 115,
+          "fp8_codes": "TorchAO exact versus independent ml_dtypes pack",
+          "format_only_full_projection_drift": {
+            "mean_absolute": 0.01620982587337494,
+            "max_absolute": 0.09709028899669647,
+            "source_max_absolute": 3.908259391784668,
+            "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality"
+          },
+          "target_mxu_scale_and_output": "not yet qualified"
+        },
+        "mxu0_domain_panel": {
+          "fixture": "fixtures/gate32_mxu0_domain/panel.npz",
+          "receipt": "fixtures/gate32_mxu0_domain/receipt.json",
+          "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+          "activation_e8m0_code": 122,
+          "weight_e8m0_code": 116,
+          "full_fp8_codes_in_domain": true,
+          "format_only_full_projection_drift": {
+            "mean_absolute": 0.016209829598665237,
+            "max_absolute": 0.09709028899669647,
+            "source_max_absolute": 3.908259391784668,
+            "note": "format-only TorchAO linear, not Atlas ordered MXU output or model quality"
+          },
+          "target_mxu_scale_and_output": "not yet qualified"
+        }
+      }
+    },
+    {
+      "id": "expert_attention",
+      "stage": "flow_denoise",
+      "qk": {
+        "lhs": "tensor<15x50x64xf32>",
+        "rhs": "tensor<15x64x163xf32>",
+        "result": "tensor<15x50x163xf32>",
+        "calls": 8
+      },
+      "pv": {
+        "lhs": "tensor<15x50x163xf32>",
+        "rhs": "tensor<15x163x64xf32>",
+        "result": "tensor<15x50x64xf32>",
+        "calls": 8
+      },
+      "source_layer": "flow stage, one of eight matching attention calls; layer mapping pending",
+      "board_scope": "QK, softmax, PV, then connected attention",
+      "quantization_boundary": {
+        "status": "refusal_until_qualified",
+        "source_weights": "pretrained floating checkpoint; no FP8 codes in this capture",
+        "required_weight": "Atlas TorchAO E4M3 codes with explicit E8M0 scale; preserve codes and scale through Merlin and Atlas-MLIR",
+        "required_activation": "quantize at the device contraction boundary with VPU BF16-to-FP8 pack; record the selected E8M0 scale",
+        "host_numeric_policy": "RoPE preparation only; any other host numerical fallback refuses a device-layer claim",
+        "intermediate_policy": "keep connected operations device-resident; enumerate and time every unavoidable host transfer",
+        "weight_fp8_codes_present": false,
+        "activation_scale_selected": false,
+        "ready_for_atlas_compile": false
+      }
+    },
+    {
+      "id": "vision_patch_convolution",
+      "stage": "prefix_encode",
+      "source": {
+        "stage": "prefix_encode",
+        "module": "vlm_with_expert.vlm.model.vision_model.embeddings.patch_embedding",
+        "op": "Conv2d",
+        "input_shape": [
+          1,
+          3,
+          512,
+          512
+        ],
+        "output_shape": [
+          1,
+          768,
+          32,
+          32
+        ],
+        "mnk": [
+          1024,
+          768,
+          768
+        ],
+        "kernel": [
+          16,
+          16
+        ],
+        "stride": [
+          16,
+          16
+        ],
+        "groups": 1,
+        "weight_dtype": "torch.float32"
+      },
+      "board_scope": "one bounded flattened patch panel before full convolution",
+      "quantization_boundary": {
+        "status": "refusal_until_qualified",
+        "source_weights": "pretrained floating checkpoint; no FP8 codes in this capture",
+        "required_weight": "Atlas TorchAO E4M3 codes with explicit E8M0 scale; preserve codes and scale through Merlin and Atlas-MLIR",
+        "required_activation": "quantize at the device contraction boundary with VPU BF16-to-FP8 pack; record the selected E8M0 scale",
+        "host_numeric_policy": "RoPE preparation only; any other host numerical fallback refuses a device-layer claim",
+        "intermediate_policy": "keep connected operations device-resident; enumerate and time every unavoidable host transfer",
+        "weight_fp8_codes_present": false,
+        "activation_scale_selected": false,
+        "ready_for_atlas_compile": false,
+        "diagnostic_host_layout": "one preflattened patch panel is a diagnostic; full convolution must include patch extraction and bias"
+      }
+    },
+    {
+      "id": "vision_layer_zero",
+      "stage": "prefix_encode",
+      "source_layer": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0",
+      "module_calls": [
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.layer_norm1",
+          "op": "LayerNorm",
+          "input_shape": [
+            1,
+            1024,
+            768
+          ],
+          "output_shape": [
+            1,
+            1024,
+            768
+          ]
+        },
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj",
+          "op": "Linear",
+          "input_shape": [
+            1,
+            1024,
+            768
+          ],
+          "output_shape": [
+            1,
+            1024,
+            768
+          ],
+          "mnk": [
+            1024,
+            768,
+            768
+          ],
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 9.629186630249023,
+            "weight_amax": 0.302734375
+          }
+        },
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.k_proj",
+          "op": "Linear",
+          "input_shape": [
+            1,
+            1024,
+            768
+          ],
+          "output_shape": [
+            1,
+            1024,
+            768
+          ],
+          "mnk": [
+            1024,
+            768,
+            768
+          ],
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 9.629186630249023,
+            "weight_amax": 0.3046875
+          }
+        },
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.v_proj",
+          "op": "Linear",
+          "input_shape": [
+            1,
+            1024,
+            768
+          ],
+          "output_shape": [
+            1,
+            1024,
+            768
+          ],
+          "mnk": [
+            1024,
+            768,
+            768
+          ],
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 116,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 9.629186630249023,
+            "weight_amax": 0.1953125
+          }
+        },
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.out_proj",
+          "op": "Linear",
+          "input_shape": [
+            1,
+            1024,
+            768
+          ],
+          "output_shape": [
+            1,
+            1024,
+            768
+          ],
+          "mnk": [
+            1024,
+            768,
+            768
+          ],
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 120,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 3.200016498565674,
+            "weight_amax": 0.34765625
+          }
+        },
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.layer_norm2",
+          "op": "LayerNorm",
+          "input_shape": [
+            1,
+            1024,
+            768
+          ],
+          "output_shape": [
+            1,
+            1024,
+            768
+          ]
+        },
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc1",
+          "op": "Linear",
+          "input_shape": [
+            1,
+            1024,
+            768
+          ],
+          "output_shape": [
+            1,
+            1024,
+            3072
+          ],
+          "mnk": [
+            1024,
+            3072,
+            768
+          ],
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 13.630349159240723,
+            "weight_amax": 0.30859375
+          }
+        },
+        {
+          "stage": "prefix_encode",
+          "module": "vlm_with_expert.vlm.model.vision_model.encoder.layers.0.mlp.fc2",
+          "op": "Linear",
+          "input_shape": [
+            1,
+            1024,
+            3072
+          ],
+          "output_shape": [
+            1,
+            1024,
+            768
+          ],
+          "mnk": [
+            1024,
+            768,
+            3072
+          ],
+          "weight_dtype": "torch.float32",
+          "initial_e8m0_codes": {
+            "activation": 122,
+            "weight": 117,
+            "observation": "one_seeded_source_step_no_quantized_accuracy_gate",
+            "activation_amax": 10.97803020477295,
+            "weight_amax": 0.263671875
+          }
+        }
+      ],
+      "attention_qk": {
+        "lhs": "tensor<12x1024x64xf32>",
+        "rhs": "tensor<12x64x1024xf32>",
+        "result": "tensor<12x1024x1024xf32>",
+        "calls": 12
+      },
+      "attention_pv": {
+        "lhs": "tensor<12x1024x1024xf32>",
+        "rhs": "tensor<12x1024x64xf32>",
+        "result": "tensor<12x1024x64xf32>",
+        "calls": 12
+      },
+      "board_scope": "source-equivalent layer split into verified bounded programs",
+      "quantization_boundary": {
+        "status": "refusal_until_qualified",
+        "source_weights": "pretrained floating checkpoint; no FP8 codes in this capture",
+        "required_weight": "Atlas TorchAO E4M3 codes with explicit E8M0 scale; preserve codes and scale through Merlin and Atlas-MLIR",
+        "required_activation": "quantize at the device contraction boundary with VPU BF16-to-FP8 pack; record the selected E8M0 scale",
+        "host_numeric_policy": "RoPE preparation only; any other host numerical fallback refuses a device-layer claim",
+        "intermediate_policy": "keep connected operations device-resident; enumerate and time every unavoidable host transfer",
+        "weight_fp8_codes_present": false,
+        "activation_scale_selected": false,
+        "ready_for_atlas_compile": false
+      }
+    }
+  ]
+}

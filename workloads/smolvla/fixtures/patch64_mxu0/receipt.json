@@ -1,0 +1,137 @@
+{
+  "schema": "smolvla.atlas_patch_panel.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "seed": 0,
+  "source_input_kind": "seeded_synthetic_model_ready_image",
+  "source_image_sha256": "ca7c3f1f33c4ebf3349f90c12cd447d08a343c733db6a3dc859b55280700aaba",
+  "source_flat_weight_sha256": "3e41c2ada5b8c369fd14daf4031a905b3b64244dfb1d113693a54042d4d63a5f",
+  "source_module": "vlm_with_expert.vlm.model.vision_model.embeddings.patch_embedding",
+  "source_input_shape": [
+    1,
+    3,
+    512,
+    512
+  ],
+  "full_mnk": [
+    1024,
+    768,
+    768
+  ],
+  "panel_mnk": [
+    32,
+    32,
+    32
+  ],
+  "panel_patch_indices": [
+    0,
+    32
+  ],
+  "panel_filter_indices": [
+    0,
+    32
+  ],
+  "panel_flat_kernel_indices": [
+    0,
+    32
+  ],
+  "patch_extraction": "source CPU fixture only; device gather unresolved",
+  "second_panel_flat_kernel_indices": [
+    32,
+    64
+  ],
+  "bias_policy": "source bias retained in fixture; add after all 24 K panels, not this partial sum",
+  "activation_e8m0_code": 120,
+  "weight_e8m0_code": 116,
+  "restoration_exponent": -18,
+  "target_domain": "mxu0_capped",
+  "torchao_policy": "AtlasE8M0Linear applied to source Conv2d's exact flattened weights",
+  "fp8_code_checks": "exact TorchAO-vs-independent ml_dtypes",
+  "ordered_bf16_reference": "one BF16 rounding per K update; independently checked by npu_model",
+  "arrays": {
+    "activation_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "908e421a6b381c0a2ed9c8539ba5abf7cdf98cd062f226bf0099880edbadac8b"
+    },
+    "weight_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "0d066faa661ee2932fc3dbe2c01d7cc0f06c2ab6dd4b0ed1b450c0bf95143bbf"
+    },
+    "source_activation_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "aa144bc5a9799675ba5212de9a27c3cb09d2c8affd249082e8692690aad09b70"
+    },
+    "source_weight_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "a991206a5fda734c49f38fcd9d9784b5e9cc0bd8b661dbec81bf5f5b8fd570ed"
+    },
+    "image_strip_bf16_words": {
+      "shape": [
+        2,
+        512
+      ],
+      "sha256": "71adf601c0be454f4d980980b9d6b6c9d14b5562911f5109149bf0bd772c2b56"
+    },
+    "bias_bf16_words": {
+      "shape": [
+        32
+      ],
+      "sha256": "48e92cfbe33544fe55ca520eb34a016ca8fefe1e5e4e168449fb20df8dd361b6"
+    },
+    "expected_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "b525c9274d23b7ea02f19bfae4b0d9b67a2af24ba5ec2732b4234734e25171b2"
+    },
+    "second_activation_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "bdd373507bbb0271f9aff6e95066bc12b16aa55d9e1e9aff0f8afa403e990e7c"
+    },
+    "second_weight_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "56618f02fa63d46bfe36938eda6e3a8af12b9db08239e3922857e87f426e462b"
+    },
+    "second_source_activation_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "8fd2cc99cf3b81e97e0ddbdafd3b75fffee8c50f38dccb4c2857813aeb9f4932"
+    },
+    "second_image_strip_bf16_words": {
+      "shape": [
+        2,
+        512
+      ],
+      "sha256": "351292d93b4408f92182743ea5d02441a6022f912d071d9c616708f579326099"
+    },
+    "expected_k64_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "8bc10ed6690020a0a675c5ff0f1949300423afa19f3d4dc95ea2fa7f63c44fa6"
+    }
+  },
+  "fixture_sha256": "9e3203f59b59899ec9d5c9de31debe9a48571d4dabb86c6bdd2cb0656aca63da",
+  "status": "partial_convolution_matrix_panel_not_full_conv_not_device_execution"
+}
