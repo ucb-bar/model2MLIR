@@ -355,8 +355,11 @@ def _elementwise(
 
 def _splat_scalar(scalar: Any, result_type: TensorType):
     """Build a full-shape constant tensor by splatting a scalar (for binary-with-scalar)."""
-    from xdsl.dialects.arith import ConstantOp, SIToFPOp
-    from xdsl.dialects.builtin import Float32Type, FloatAttr, IntegerAttr, IntegerType, i64
+    from xdsl.dialects.arith import ConstantOp, SIToFPOp, TruncFOp
+    from xdsl.dialects.builtin import (
+        Float32Type, Float8E4M3FNType, Float8E4M3FNUZType, Float8E5M2Type,
+        Float8E5M2FNUZType, Float8E8M0FNUType, FloatAttr, IntegerAttr, IntegerType, i64,
+    )
     from xdsl.dialects.tensor import SplatOp
 
     elem = result_type.element_type
@@ -365,6 +368,11 @@ def _splat_scalar(scalar: Any, result_type: TensorType):
     if isinstance(elem, IntegerType):
         const = ConstantOp(IntegerAttr(int(scalar), elem), elem)
         ops, value = [const], const.result
+    elif isinstance(elem, (Float8E4M3FNType, Float8E4M3FNUZType,
+                           Float8E5M2Type, Float8E5M2FNUZType, Float8E8M0FNUType)):
+        const = ConstantOp(FloatAttr(float(scalar), Float32Type()), Float32Type())
+        cast = TruncFOp(const.result, elem)
+        ops, value = [const, cast], cast.result
     elif (
         type(scalar) is int
         and isinstance(elem, Float32Type)
@@ -422,9 +430,29 @@ def decompose_linear(
     x = operands[0]  # input: [M, K]
     w = operands[1]  # weight: [N, K]
 
-    # Get result type from metadata (preserve operand dtype, e.g. bf16)
+    # Get result type from metadata (preserve operand dtype, e.g. bf16).
+    # linalg.matmul is rank 2.  ATen linear accepts arbitrary leading batch
+    # dimensions, so collapse those dimensions, multiply, then restore them.
     val: Any = meta["val"]
     result_type = TensorType(_t_elem(x), _static_shape(val.shape))
+    x_type = x.type
+    if not isinstance(x_type, TensorType):
+        raise TypeError("linear input must be a ranked tensor")
+    x_shape = list(x_type.get_shape())
+    out_shape = list(result_type.get_shape())
+    if len(x_shape) < 2 or len(out_shape) != len(x_shape) or any(d < 0 for d in (*x_shape, *out_shape)):
+        raise TypeError("linear needs static matching input and output ranks")
+    rows = 1
+    for dim in x_shape[:-1]:
+        rows *= dim
+    flat_x = x
+    if len(x_shape) > 2:
+        reshaped = _emit_reshape(x, [rows, x_shape[-1]], _t_elem(x))
+        if reshaped is None:
+            raise TypeError("linear input batch dimensions cannot be collapsed")
+        reshape_ops, flat_x = reshaped
+        ops.extend(reshape_ops)
+    flat_result_type = TensorType(_t_elem(x), [rows, out_shape[-1]])
 
     # Step 1: Transpose weight [N, K] -> [K, N]
     w_type = w.type
@@ -453,13 +481,13 @@ def decompose_linear(
     ops.append(transpose)
 
     # Step 2: Matmul: x [M, K] @ w^T [K, N] -> [M, N]
-    mm_empty = _make_empty(result_type)
+    mm_empty = _make_empty(flat_result_type)
     ops.append(mm_empty)
 
     matmul = MatmulOp(
-        inputs=[x, transpose.results[0]],
+        inputs=[flat_x, transpose.results[0]],
         outputs=[mm_empty.results[0]],
-        res=[result_type],
+        res=[flat_result_type],
     )
     rid = _next_region_id("matmul")
     _attach_region_id(matmul, rid)
@@ -474,6 +502,12 @@ def decompose_linear(
     ops.append(matmul)
 
     result = matmul.results[0]
+    if len(out_shape) > 2:
+        restored = _emit_reshape(result, out_shape, _t_elem(x))
+        if restored is None:
+            raise TypeError("linear output batch dimensions cannot be restored")
+        restore_ops, result = restored
+        ops.extend(restore_ops)
 
     # Step 3: Bias addition. linear(x, w, b) = matmul + b, with b ([N]) broadcast over the
     # leading dims of the result ([..., N]). Emit a linalg.generic add whose bias input uses a
@@ -488,7 +522,6 @@ def decompose_linear(
     # activation case as aten.addmm, handled separately), so adding the bias here can't double
     # it. In practice this fires for over-rank (>=3-D) linears.
     bias = operands[2] if len(operands) > 2 else None
-    out_shape = result_type.get_shape()
     elem = result_type.element_type
     if bias is not None and isinstance(bias.type, TensorType):
         from xdsl.dialects.arith import AddfOp
@@ -2336,49 +2369,6 @@ def _im2col_max_elems() -> int:
     return _IM2COL_MAX_ELEMS_DEFAULT
 
 
-def _identity_signed_i8_storage(value):
-    """Recover storage only from an exact elementwise signed i8 -> i32 extension.
-
-    No range assumption about an arbitrary i32 tensor licenses narrowing it. The
-    original all-parallel identity body must consist solely of extsi and yield.
-    """
-    from xdsl.dialects.arith import ExtSIOp
-    from xdsl.dialects.builtin import IntegerType
-    from xdsl.dialects.linalg import GenericOp, IteratorType, YieldOp
-    from xdsl.ir.affine import AffineMap
-
-    owner = value.owner
-    if not isinstance(owner, GenericOp) or len(owner.inputs) != 1 or len(owner.outputs) != 1:
-        return None
-    source = owner.inputs[0]
-    if not isinstance(source.type, TensorType) or not isinstance(value.type, TensorType):
-        return None
-    if source.type.get_shape() != value.type.get_shape():
-        return None
-    narrow, wide = source.type.element_type, value.type.element_type
-    if not (isinstance(narrow, IntegerType) and narrow.width.data == 8
-            and isinstance(wide, IntegerType) and wide.width.data == 32):
-        return None
-    rank = len(source.type.get_shape())
-    identity = AffineMap.identity(rank)
-    if len(owner.indexing_maps) != 2 or any(attr.data != identity for attr in owner.indexing_maps):
-        return None
-    if len(owner.iterator_types) != rank or any(it.data != IteratorType.PARALLEL for it in owner.iterator_types):
-        return None
-    if len(owner.body.blocks) != 1 or len(owner.results) != 1 or owner.results[0] is not value:
-        return None
-    block = owner.body.block
-    body = tuple(block.ops)
-    if len(block.args) != 2 or len(body) != 2:
-        return None
-    extend, end = body
-    if (not isinstance(extend, ExtSIOp) or extend.input is not block.args[0]
-            or extend.result.type != wide or not isinstance(end, YieldOp)
-            or tuple(end.arguments) != (extend.result,)):
-        return None
-    return source
-
-
 def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, padding,
                         dilation, groups, elem):
     """N-D-spatial conv as im2col + ``linalg.matmul`` (or ``linalg.batch_matmul`` per group).
@@ -2399,14 +2389,11 @@ def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, p
 
     Returns ``(ops, result_ssa)`` or ``None`` (caller falls back).
     """
-    from xdsl.dialects.arith import AddfOp, AddiOp, ExtSIOp, MulfOp, MuliOp
-    from xdsl.dialects.builtin import AffineMapAttr, DenseArrayBase, IntegerType
+    from xdsl.dialects.arith import AddfOp, MulfOp
+    from xdsl.dialects.builtin import AffineMapAttr, DenseArrayBase
     from xdsl.dialects.linalg import GenericOp, IteratorType, IteratorTypeAttr, TransposeOp, YieldOp
     from xdsl.ir import Block, Region
     from xdsl.ir.affine import AffineExpr, AffineMap
-
-    multiply = MuliOp if isinstance(elem, IntegerType) else MulfOp
-    add = AddiOp if isinstance(elem, IntegerType) else AddfOp
 
     n_in, c_in, h_in, w_in = in_shape
     f_out, c_per_g, kh, kw = w_shape
@@ -2435,19 +2422,10 @@ def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, p
     if k_g * m_dim * g > _im2col_max_elems():
         return None
 
-    # Keep accumulator/output arithmetic unchanged while gathering the exact i8
-    # storage underlying a pair of identity signed extensions. This is a source
-    # portability normalization, not a value-dependent narrowing of i32 inputs.
-    storage_elem = elem
-    input_storage, weight_storage = _identity_signed_i8_storage(inp), _identity_signed_i8_storage(w)
-    if input_storage is not None and weight_storage is not None:
-        inp, w = input_storage, weight_storage
-        storage_elem = inp.type.element_type
-
     ops: list[Operation] = []
     cur = inp
     if ph or pw:
-        padded = _zero_pad_ops(inp, storage_elem, list(in_shape), [(0, 0), (0, 0), (ph, ph), (pw, pw)])
+        padded = _zero_pad_ops(inp, elem, list(in_shape), [(0, 0), (0, 0), (ph, ph), (pw, pw)])
         if padded is None:
             return None
         ops += padded[0]
@@ -2458,9 +2436,9 @@ def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, p
 
     def _gather(col_shape, in_map_exprs, n_dims):
         """One all-parallel linalg.generic copying padded input into the column tensor."""
-        col_type = TensorType(storage_elem, col_shape)
+        col_type = TensorType(elem, col_shape)
         empty = _make_empty(col_type)
-        blk = Block(arg_types=[storage_elem, storage_elem])
+        blk = Block(arg_types=[elem, elem])
         blk.add_op(YieldOp(blk.args[0]))
         gen = GenericOp(
             inputs=[cur],
@@ -2478,35 +2456,14 @@ def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, p
         gops, col = _gather([c_in, kh, kw, n_out, h_out, w_out],
                             [D(3), D(0), D(4) * sh + D(1) * dh, D(5) * sw + D(2) * dw], 6)
         ops += gops
-        rs = _emit_reshape(col, [k_g, m_dim], storage_elem)
-        wf = _emit_reshape(w, [f_out, k_g], storage_elem)
+        rs = _emit_reshape(col, [k_g, m_dim], elem)
+        wf = _emit_reshape(w, [f_out, k_g], elem)
         if rs is None or wf is None:
             return None
         ops += rs[0] + wf[0]
         mm_type = TensorType(elem, [f_out, m_dim])
         z_ops, z_acc = _zero_acc(mm_type, elem)
-        if isinstance(elem, IntegerType):
-            # linalg.matmul's implicit scalar body is floating point in this
-            # xDSL version. Preserve the integral source with an explicit body.
-            blk = Block(arg_types=[storage_elem, storage_elem, elem])
-            lhs, rhs = blk.args[0], blk.args[1]
-            if storage_elem != elem:
-                left, right = ExtSIOp(lhs, elem), ExtSIOp(rhs, elem)
-                blk.add_ops([left, right])
-                lhs, rhs = left.result, right.result
-            prod = multiply(lhs, rhs)
-            acc = add(blk.args[2], prod.results[0])
-            blk.add_ops([prod, acc, YieldOp(acc.results[0])])
-            mm = GenericOp(
-                inputs=[wf[1], rs[1]], outputs=[z_acc], body=Region(blk),
-                indexing_maps=[AffineMapAttr(AffineMap(3, 0, (D(0), D(2)))),
-                               AffineMapAttr(AffineMap(3, 0, (D(2), D(1)))),
-                               AffineMapAttr(AffineMap(3, 0, (D(0), D(1))))],
-                iterator_types=[par, par, IteratorTypeAttr(IteratorType.REDUCTION)],
-                result_types=[mm_type],
-            )
-        else:
-            mm = MatmulOp(inputs=[wf[1], rs[1]], outputs=[z_acc], res=[mm_type])
+        mm = MatmulOp(inputs=[wf[1], rs[1]], outputs=[z_acc], res=[mm_type])
         ops += [*z_ops, mm]
         prod = mm.results[0]
         prod_shape = [f_out, m_dim]
@@ -2515,8 +2472,8 @@ def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, p
         gops, col = _gather([g, cg, kh, kw, n_out, h_out, w_out],
                             [D(4), D(0) * cg + D(1), D(5) * sh + D(2) * dh, D(6) * sw + D(3) * dw], 7)
         ops += gops
-        rs = _emit_reshape(col, [g, k_g, m_dim], storage_elem)
-        wf = _emit_reshape(w, [g, fg, k_g], storage_elem)
+        rs = _emit_reshape(col, [g, k_g, m_dim], elem)
+        wf = _emit_reshape(w, [g, fg, k_g], elem)
         if rs is None or wf is None:
             return None
         ops += rs[0] + wf[0]
@@ -2529,14 +2486,9 @@ def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, p
         mm_type = TensorType(elem, [g, fg, m_dim])
         z_ops, z_acc = _zero_acc(mm_type, elem)
         Db = AffineExpr.dimension  # dims: g=0, fg=1, m=2, k=3
-        bblk = Block(arg_types=[storage_elem, storage_elem, elem])
-        lhs, rhs = bblk.args[0], bblk.args[1]
-        if storage_elem != elem:
-            left, right = ExtSIOp(lhs, elem), ExtSIOp(rhs, elem)
-            bblk.add_ops([left, right])
-            lhs, rhs = left.result, right.result
-        bprod = multiply(lhs, rhs)
-        bacc = add(bblk.args[2], bprod.results[0])
+        bblk = Block(arg_types=[elem, elem, elem])
+        bprod = MulfOp(bblk.args[0], bblk.args[1])
+        bacc = AddfOp(bblk.args[2], bprod.results[0])
         bblk.add_op(bprod)
         bblk.add_op(bacc)
         bblk.add_op(YieldOp(bacc.results[0]))
@@ -2582,8 +2534,10 @@ def _conv_im2col_matmul(inp, w, bias, *, in_shape, w_shape, out_shape, stride, p
         res = tr.results[0]
 
     if bias is not None and isinstance(bias.type, TensorType):
+        from xdsl.dialects.arith import AddfOp
+
         bias_map = AffineMap(4, 0, (AffineExpr.dimension(1),))
-        em = _elementwise([res, bias], out_type, _bin_build(add),
+        em = _elementwise([res, bias], out_type, _bin_build(AddfOp),
                           input_maps=[_broadcast_map([n_out, f_out, h_out, w_out],
                                                      [n_out, f_out, h_out, w_out]), bias_map],
                           promote=True)
@@ -2642,8 +2596,8 @@ def _try_direct_conv2d(operands, meta, in_shape, w_shape):
     if _t_elem(operands[1]) != elem:
         return None
 
-    from xdsl.dialects.arith import AddfOp, AddiOp, ConstantOp, MulfOp, MuliOp
-    from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, IntegerAttr, IntegerType
+    from xdsl.dialects.arith import AddfOp, ConstantOp, MulfOp
+    from xdsl.dialects.builtin import AffineMapAttr, FloatAttr
     from xdsl.dialects.linalg import GenericOp, IteratorType, IteratorTypeAttr, YieldOp
     from xdsl.dialects.tensor import SplatOp
     from xdsl.ir import Block, Region
@@ -2661,14 +2615,11 @@ def _try_direct_conv2d(operands, meta, in_shape, w_shape):
             return None
         pad_ops, inp, _padded_shape = padded
     result_type = TensorType(elem, out_shape)
-    integral = isinstance(elem, IntegerType)
-    multiply = MuliOp if integral else MulfOp
-    add = AddiOp if integral else AddfOp
-    zero = ConstantOp(IntegerAttr(0, elem) if integral else FloatAttr(0.0, elem), elem)
+    zero = ConstantOp(FloatAttr(0.0, elem), elem)
     D = AffineExpr.dimension
     blk = Block(arg_types=[elem, elem, elem])
-    prod = multiply(blk.args[0], blk.args[1])
-    acc = add(blk.args[2], prod.results[0])
+    prod = MulfOp(blk.args[0], blk.args[1])
+    acc = AddfOp(blk.args[2], prod.results[0])
     blk.add_op(prod)
     blk.add_op(acc)
     blk.add_op(YieldOp(acc.results[0]))
@@ -2725,7 +2676,7 @@ def _try_direct_conv2d(operands, meta, in_shape, w_shape):
         bias = operands[2]
         bias_map = _AM(4, 0, (_AE.dimension(1),))
         em = _elementwise(
-            [res, bias], result_type, _bin_build(add),
+            [res, bias], result_type, _bin_build(AddfOp),
             input_maps=[_broadcast_map(out_shape, out_shape), bias_map], promote=True,
         )
         if em is not None:
@@ -6218,6 +6169,11 @@ def _element_type_from_meta(meta: dict[str, Any]) -> Any:
         BFloat16Type,
         Float16Type,
         Float64Type,
+        Float8E4M3FNType,
+        Float8E4M3FNUZType,
+        Float8E5M2Type,
+        Float8E5M2FNUZType,
+        Float8E8M0FNUType,
         IntegerType,
     )
 
@@ -6248,12 +6204,15 @@ def _element_type_from_meta(meta: dict[str, Any]) -> Any:
         return IntegerType(32)
     if d == torch.int64:
         return IntegerType(64)
-    # fp8 flows through compute as f32 (xDSL has no builtin Float8 / closed AnyFloat
-    # union; see _torch_dtype_to_xdsl). The fp8 scheme is recorded as a module attribute.
-    _f8 = {getattr(torch, n, None) for n in ("float8_e4m3fn", "float8_e5m2",
-                                             "float8_e4m3fnuz", "float8_e5m2fnuz", "float8_e8m0fnu")}
-    if d in _f8:
-        return Float32Type()
+    fp8 = {
+        getattr(torch, "float8_e4m3fn", None): Float8E4M3FNType,
+        getattr(torch, "float8_e5m2", None): Float8E5M2Type,
+        getattr(torch, "float8_e4m3fnuz", None): Float8E4M3FNUZType,
+        getattr(torch, "float8_e5m2fnuz", None): Float8E5M2FNUZType,
+        getattr(torch, "float8_e8m0fnu", None): Float8E8M0FNUType,
+    }
+    if d in fp8:
+        return fp8[d]()
     return Float32Type()
 
 
@@ -7104,22 +7063,7 @@ def _make_minmax(op_cls_name: str, hint: str):
 
     def f(operands, meta, node_name):
         int_name = {"MaximumfOp": "MaxSIOp", "MinimumfOp": "MinSIOp"}.get(op_cls_name, op_cls_name)
-        arithmetic = _arith_build2(op_cls_name, int_name)
-
-        def build(args, out_elem):
-            from xdsl.dialects.arith import CmpiOp, SelectOp
-            from xdsl.dialects.builtin import IntegerType
-
-            if isinstance(out_elem, IntegerType) and int_name in {"MaxSIOp", "MinSIOp"}:
-                # Keep signed integral extrema in the portable compare/select
-                # vocabulary. This is exact even at the integer endpoints and
-                # does not depend on subtraction or floating conversion.
-                predicate = "slt" if int_name == "MaxSIOp" else "sgt"
-                compare = CmpiOp(args[0], args[1], predicate)
-                selected = SelectOp(compare.result, args[1], args[0])
-                return [compare, selected], selected.result
-            return arithmetic(args, out_elem)
-
+        build = _arith_build2(op_cls_name, int_name)
         real = _pointwise(operands[:2], meta, build, family="minmax", promote=True)
         if real is not None:
             return real
@@ -7371,6 +7315,7 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten._to_copy.default": decompose_to_copy,
     "aten.to.dtype": decompose_to_copy,           # dtype cast (quantization dequant path)
     "aten.to.dtype_layout": decompose_to_copy,
+    "aten.type_as.default": decompose_to_copy,
     # in-place arithmetic variants (functionalized) -- same lowering as out-of-place
     "aten.add_.Tensor": decompose_add_tensor,
     "aten.mul_.Tensor": decompose_mul_tensor,

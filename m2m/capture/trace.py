@@ -1931,14 +1931,23 @@ def finalize_trace(graphs: dict[str, Any], mlir_text: str, *, path: str,
     module = _parse_mlir_text_to_xdsl(mlir_text) if mlir_text else None
     prepared = graphs.get("prepared") or {}
     projections = []
+    native_fp8 = []
     if path == "fx_importer":
+        spellings = {"float8_e4m3fn": "f8E4M3FN", "float8_e5m2": "f8E5M2",
+                     "float8_e4m3fnuz": "f8E4M3FNUZ", "float8_e5m2fnuz": "f8E5M2FNUZ",
+                     "float8_e8m0fnu": "f8E8M0FNU"}
         for node in prepared.get("nodes", ()):
             for value in node.get("results", ()):
                 dtype = value.get("storage_dtype") or ""
                 if dtype.startswith("float8_"):
-                    projections.append({"node_id": node["id"], "value_id": value["id"],
-                                        "frontend_dtype": dtype, "mlir_storage_dtype": "f32",
-                                        "reason": "FXImporter/xDSL has no native FP8 arithmetic type support"})
+                    item = {"node_id": node["id"], "value_id": value["id"],
+                            "frontend_dtype": dtype}
+                    spelling = spellings.get(dtype)
+                    if spelling is not None and spelling in mlir_text:
+                        native_fp8.append({**item, "mlir_storage_dtype": spelling})
+                    else:
+                        projections.append({**item, "mlir_storage_dtype": "f32",
+                                            "reason": "FP8 type absent from final MLIR"})
         if projections:
             blockers.append("FP8 storage is projected to f32; exact storage precision is not qualified")
     calls = {n["id"] for n in prepared.get("nodes", ())
@@ -1987,9 +1996,10 @@ def finalize_trace(graphs: dict[str, Any], mlir_text: str, *, path: str,
     return {"schema": "m2m.frontend_trace.v1", "status": "diagnostic" if blockers else "complete",
             "counting_unit": "static_captured_call_sites", "graphs": graphs,
             "transformations": transforms,
-            "precision": {"scope": "FXImporter FP8 storage projection audit",
-                          "status": "projected" if projections else "no_known_projection",
-                          "projections": projections},
+            "precision": {"scope": "FXImporter FP8 storage representation audit",
+                          "status": "projected" if projections else
+                          "native_fp8_storage" if native_fp8 else "no_known_projection",
+                          "projections": projections, "native_fp8": native_fp8},
             "mlir": {"sha256": hashlib.sha256(mlir_text.encode()).hexdigest(),
                      "bytes": len(mlir_text.encode()),
                      "serialization": "generic" if path == "fx_importer" else "backend",
