@@ -59,6 +59,13 @@ exponentials in eight interleaved lanes and adds the lanes in order. It
 then multiplies each exponential by the FP32 reciprocal of the sum. Every
 multiply-add in both rounds twice, as in the DEFAULT build.
 
+SiLU is not decomposed at export. It is imported as ATen's kernel computes
+it, `x / (1 + exp(-x))` with one division in FP32 (BF16 and FP16 inputs
+widen first and round once at the end). Torch's decomposition,
+`x * sigmoid(x)`, rounds twice. The DEFAULT kernels call the C library's
+`expf` for each lane, so the imported program matches them bit for bit when
+it uses the same `expf`.
+
 Each `programs[]` entry:
 
 | Field | Meaning |

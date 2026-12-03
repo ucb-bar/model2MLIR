@@ -13,6 +13,7 @@ from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
 from m2m.ir.decompositions import _cast_tensor, decompose_sigmoid, decompose_silu
+from m2m.ir.text import module_to_text
 
 CASES = [
     (torch.bfloat16, builtin.bf16),
@@ -194,3 +195,77 @@ def test_native_activation_matches_framework(tmp_path, dtype, elem, optimization
         np.testing.assert_allclose(arrays[-1], expected, atol=1e-7, rtol=4e-7)
     else:
         np.testing.assert_array_equal(arrays[-1].view(np.uint32), expected.view(np.uint32))
+
+
+# The DEFAULT kernels' vectorized exp is std::exp lane by lane, so the compiled IR linked
+# against the same libm must reproduce every bit; AVX2/AVX512 kernels use SLEEF instead.
+PIPELINE = (
+    "builtin.module(func.func(linalg-generalize-named-ops),"
+    "one-shot-bufferize{bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map},"
+    "buffer-results-to-out-params{modify-public-functions hoist-static-allocs},"
+    "buffer-deallocation-pipeline,func.func(convert-linalg-to-loops,arith-expand{include-bf16}),"
+    "convert-scf-to-cf,expand-strided-metadata,lower-affine,convert-math-to-libm,"
+    "finalize-memref-to-llvm,convert-arith-to-llvm,convert-index-to-llvm,convert-cf-to-llvm,"
+    "convert-func-to-llvm{use-bare-ptr-memref-call-conv},reconcile-unrealized-casts)"
+)
+
+
+class SiLU(torch.nn.Module):
+    def forward(self, x):
+        return torch.nn.functional.silu(x)
+
+
+def _encodings(dtype):
+    """Every BF16 and FP16 encoding; for FP32 every 997th of the 2**32 encodings
+    (both signs, every binade, subnormals, infinities, NaNs) plus the extremes."""
+    if dtype != torch.float32:
+        return torch.arange(1 << 16, dtype=torch.int32).to(torch.int16).view(dtype)
+    stride = np.arange(0, 1 << 32, 997, dtype=np.uint64).astype(np.uint32)
+    extremes = np.array([0, 1, 0x7FFFFF, 0x800000, 0x3F800000, 0x7F7FFFFF, 0x7F800000, 0x7FC00000],
+                        dtype=np.uint32)
+    bits = np.concatenate([stride, extremes, extremes | np.uint32(0x80000000)])
+    return torch.from_numpy(bits.view(np.float32).copy())
+
+
+def _compile_forward(tmp_path, module):
+    tools = [shutil.which(name) for name in ("mlir-opt", "mlir-translate", "clang")]
+    if not all(tools):
+        pytest.skip("requires the MLIR tools and Clang")
+    opt, translate, clang = tools
+    source, lowered, ir, binary = (tmp_path / n for n in ("m.mlir", "llvm.mlir", "m.ll", "m.so"))
+    source.write_text(module_to_text(module))
+    subprocess.run([opt, source, f"--pass-pipeline={PIPELINE}", "-o", lowered], check=True,
+                   capture_output=True, timeout=120)
+    subprocess.run([translate, "--mlir-to-llvmir", lowered, "-o", ir], check=True, capture_output=True,
+                   timeout=60)
+    # Baseline x86-64 without contraction, as the DEFAULT kernels are built; -lm is the libm Torch calls.
+    subprocess.run([clang, "-O2", "-ffp-contract=off", "-shared", "-fPIC", ir, "-lm", "-o", binary],
+                   check=True, capture_output=True, timeout=120)
+    forward = ctypes.CDLL(str(binary)).forward
+    forward.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    forward.restype = None
+    return forward
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_exported_silu_divides_once_like_the_framework_kernel(tmp_path, dtype):
+    """ATen's silu_kernel computes x / (1 + exp(-x)) with one division, never x * sigmoid(x)."""
+    import m2m
+
+    if torch.backends.cpu.get_cpu_capability() != "DEFAULT" or torch.get_num_threads() != 1:
+        pytest.skip("requires the DEFAULT ATen kernels on one thread")
+    x = _encodings(dtype)
+    imported = m2m.convert(SiLU(), (x,))
+    assert not imported.opaque_calls
+    assert imported.aten_ops.get("aten.silu.default") == 1
+    names = [op.name for op in imported.module.walk()]
+    assert names.count("math.exp") == names.count("arith.divf") == 1
+    assert "arith.mulf" not in names
+    forward = _compile_forward(tmp_path, imported.module)
+    expected = SiLU()(x)
+    actual = torch.empty_like(expected)
+    forward(x.data_ptr(), actual.data_ptr())
+    nan = expected.isnan()
+    assert torch.equal(actual.isnan(), nan)
+    integer = {torch.float32: torch.int32}.get(dtype, torch.int16)
+    assert torch.equal(actual[~nan].view(integer), expected[~nan].view(integer))
