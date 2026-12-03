@@ -51,6 +51,7 @@ class Program:
     inputs: tuple[Any, ...]
     calibration: Callable[[], Iterable[tuple[Any, ...]]] | None = None
     bindings: dict[int, tuple[str, int]] = field(default_factory=dict)
+    source_results: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)

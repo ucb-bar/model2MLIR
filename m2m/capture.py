@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import heapq
 import itertools
 import json
 import shutil
@@ -71,6 +72,145 @@ def _may_write_tensor(node: torch.fx.Node) -> bool:
     return updates is not False and (args.get("running_mean") is not None or args.get("running_var") is not None)
 
 
+def _writes_only_local_tensor(node: torch.fx.Node, source_operators: dict) -> bool:
+    if node.target not in (torch.ops.aten.add_.Tensor, torch.ops.aten.copy_.default,
+                           torch.ops.aten.detach_.default):
+        return False
+    value = node
+    while isinstance(value, torch.fx.Node) and value.op == "call_function":
+        if not isinstance(value.target, torch._ops.OpOverload):
+            return False
+        schema = value.target._schema
+        if len(schema.returns) != 1 or not isinstance(schema.returns[0].type, torch.TensorType):
+            return False
+        alias = schema.returns[0].alias_info
+        if alias is None:
+            return value.target in (torch.ops.aten.clone.default, torch.ops.aten.empty_like.default,
+                                    torch.ops.aten.lift_fresh_copy.default) or (
+                value.target.namespace not in ("aten", "prims", "prim")
+                and str(value.target) in source_operators and not _may_write_tensor(value))
+        aliases = alias.before_set | alias.after_set
+        if "*" in aliases:
+            return False
+        bound = {arg.name: item for arg, item in zip(schema.arguments, value.args)} | value.kwargs
+        sources = [bound.get(arg.name) for arg in schema.arguments
+                   if arg.alias_info is not None
+                   and (arg.alias_info.before_set | arg.alias_info.after_set) & (aliases | {"*"})]
+        if len(sources) != 1:
+            return False
+        value = sources[0]
+    return False
+
+
+def _replay_element_intervals(view):
+    """Yield sorted half-open intervals in the allocation's logical element order."""
+    if not view.numel():
+        return
+    axes = sorted((stride, size) for size, stride in zip(view.shape, view.stride(), strict=True) if size > 1)
+    width = span = 1
+    outer = []
+    for stride, size in axes:
+        if stride < span:
+            return
+        span += (size - 1) * stride
+        if stride == width:
+            width *= size
+        else:
+            outer.append((stride, size))
+
+    def blocks(axis, start):
+        if axis < 0:
+            yield start, start + width
+            return
+        stride, size = outer[axis]
+        for index in range(size):
+            yield from blocks(axis - 1, start + index * stride)
+
+    yield from blocks(len(outer) - 1, view.storage_offset())
+
+
+def _replay_writes_cover_allocation(allocation, writes):
+    if allocation is None:
+        return False
+    covered = 0
+    for start, end in heapq.merge(*(_replay_element_intervals(view) for view in writes)):
+        if start > covered:
+            return False
+        covered = max(covered, end)
+        if covered == allocation.numel():
+            return True
+    return covered == allocation.numel()
+
+
+def _check_replay_initialization(name, graph):
+    dense_empty = {torch.ops.aten.empty_like.default, torch.ops.aten.empty.memory_format,
+                   torch.ops.aten.new_empty.default}
+    uninitialized_families = ("empty", "_empty", "new_empty", "resize", "_resize", "sparse_resize")
+    copy_into = torch.ops.aten.copy_.default
+    assert_metadata = torch.ops.aten._assert_tensor_metadata.default
+    identity = {torch.ops.aten.alias.default, torch.ops.aten.detach.default, torch.ops.aten.detach_.default}
+    views = identity | {torch.ops.aten.slice.Tensor, torch.ops.aten.select.int, torch.ops.aten.view.default,
+                        torch.ops.aten.transpose.int, torch.ops.aten.permute.default,
+                        torch.ops.aten.unsqueeze.default, torch.ops.aten.squeeze.dim}
+    aliases, writes, initialized = {}, {}, set()
+    for node in graph.nodes:
+        if node.target in dense_empty:
+            value = node.meta.get("val")
+            view = (torch.empty(value.shape, device="meta", dtype=torch.uint8)
+                    if isinstance(value, torch.Tensor) and value.layout == torch.strided
+                    and all(type(size) is int for size in value.shape) else None)
+            aliases[node] = node, view, True
+            writes[node] = []
+            continue
+        if isinstance(node.target, torch._ops.OpOverload) and node.target.namespace in ("aten", "prims"):
+            operator = node.target._schema.name.partition("::")[2]
+            if operator.startswith(uninitialized_families):
+                raise CaptureError(f"{name}: {node.name} may create uninitialized replay storage")
+        inputs = [value for value in node.all_input_nodes
+                  if value in aliases and aliases[value][0] not in initialized]
+        if not inputs:
+            continue
+        arguments = {argument.name: value for argument, value in zip(node.target._schema.arguments, node.args)} | node.kwargs \
+            if isinstance(node.target, torch._ops.OpOverload) else {}
+        tensor = arguments.pop("a" if node.target is assert_metadata else "self", None)
+        other_arguments = torch.utils._pytree.tree_leaves(arguments)
+        metadata_only = inputs == [tensor] and all(value is not tensor for value in other_arguments)
+        if metadata_only and node.target is assert_metadata:
+            continue
+        if metadata_only and node.target in views:
+            allocation, view, whole = aliases[tensor]
+            if node.target not in identity:
+                whole = False
+                if view is not None and all(type(value) is int or value is None for value in other_arguments):
+                    try:
+                        view = node.target(view, **arguments)
+                    except RuntimeError:
+                        view = None
+                else:
+                    view = None
+            aliases[node] = allocation, view, whole
+            continue
+
+        writes_destination = (node.target is copy_into and tensor in inputs
+                              and all(value is not tensor for value in other_arguments))
+        for value in inputs:
+            if writes_destination and value is tensor:
+                continue
+            allocation = aliases[value][0]
+            if allocation in initialized:
+                continue
+            if not _replay_writes_cover_allocation(aliases[allocation][1], writes[allocation]):
+                raise CaptureError(f"{name}: {node.name} reads potentially uninitialized replay storage")
+            initialized.add(allocation)
+        if writes_destination:
+            allocation, view, whole = aliases[tensor]
+            aliases[node] = allocation, view, whole
+            if whole:
+                initialized.add(allocation)
+            elif view is not None and allocation not in initialized:
+                writes[allocation].append(view)
+
+
 def _check_saved_signature(name: str, signature: Any) -> None:
     if signature.parameters_to_mutate or signature.buffers_to_mutate or signature.user_inputs_to_mutate:
         raise CaptureError(f"{name}: saved export contains state or input mutations")
@@ -110,13 +250,17 @@ def _may_observe_backing_bytes(node: torch.fx.Node) -> bool:
     return not (source.is_contiguous() and start <= offset and end <= start + source.numel())
 
 
-def _check_saved_program(name: str, exported: Any, inputs: tuple[Any, ...]) -> None:
+def _check_saved_program(name: str, exported: Any, inputs: tuple[Any, ...],
+                         source_operators: dict) -> None:
     _check_saved_signature(name, exported.graph_signature)
     # A view can alias at replay even when it copied at export.
-    if any(_may_write_tensor(node)
+    if any(_may_write_tensor(node) and not _writes_only_local_tensor(node, source_operators)
            for graph in exported.graph_module.modules() if isinstance(graph, torch.fx.GraphModule)
            for node in graph.graph.nodes if node.op == "call_function"):
         raise CaptureError(f"{name}: saved export contains potential state or input mutations")
+    for graph in exported.graph_module.modules():
+        if isinstance(graph, torch.fx.GraphModule):
+            _check_replay_initialization(name, graph.graph)
     pytree = torch.utils._pytree
     state = []
     for spec in exported.graph_signature.input_specs:
@@ -391,7 +535,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
             if loaded_recipe is not None:
                 raise CaptureError(f"{program.name}: int8 calibration requires an nn.Module")
             if all(source == program.name for source, _ in program.bindings.values()):
-                _check_saved_program(program.name, program.module, program.inputs)
+                _check_saved_program(program.name, program.module, program.inputs, decompositions or {})
     for program in built:
         clock = time.perf_counter()
         _bind_inputs(program, float_goldens)
@@ -403,11 +547,11 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         result = None
         convert_s = 0.0
         if is_exported_program(module):
-            _check_saved_program(program.name, module, program.inputs)
+            _check_saved_program(program.name, module, program.inputs, decompositions or {})
             convert_started = time.perf_counter()
             source, inputs = _copy_saved_export(module, program.inputs)
             result = _convert_exported_program(source, inputs, conv_lowering=conv_lowering,
-                                               decompositions=decompositions)
+                                               decompositions=decompositions, source_results=program.source_results)
             del source, inputs
             convert_s = time.perf_counter() - convert_started
             _check_saved_signature(program.name, result.exported_program.graph_signature)

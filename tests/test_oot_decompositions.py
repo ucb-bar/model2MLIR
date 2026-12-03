@@ -259,6 +259,120 @@ def test_saved_export_with_mutation_is_refused_before_replay(tmp_path, monkeypat
     assert torch.equal(live_bytes, original_bytes)
 
 
+def test_saved_export_captures_writes_through_a_private_view(tmp_path, monkeypatch):
+    class LocalWrites(torch.nn.Module):
+        def forward(self, x):
+            local = x.clone()
+            local[1:3].copy_(x[:2])
+            return local.add_(1)
+
+    args = (torch.arange(4, dtype=torch.float32),)
+    source = _reload(tmp_path / "local.pt2", torch.export.export(LocalWrites(), args))
+    workload = _workload(tmp_path, monkeypatch, Program("forward", source, args))
+    bundle = capture(workload, format="as_authored", out=tmp_path / "bundle")
+    (program,) = validate_bundle(bundle)["programs"]
+    directory = bundle / program["dir"]
+    assert "tensor.insert_slice" in (directory / "model.mlir").read_text()
+    (output,) = program["results"]
+    assert _tensor_bytes(_load_tensor(directory, output, "golden")) == _tensor_bytes(torch.tensor([1., 1., 2., 4.]))
+    assert torch.equal(args[0], torch.arange(4, dtype=torch.float32))
+
+
+@pytest.mark.parametrize("partial_write", [False, True])
+def test_saved_export_refuses_reads_of_uninitialized_private_storage(tmp_path, monkeypatch, partial_write):
+    class LocalWrites(torch.nn.Module):
+        def forward(self, x):
+            local = torch.empty_like(x)
+            if partial_write:
+                local[1:3].copy_(x[:2])
+            return local.add_(x)
+
+    args = (torch.arange(4, dtype=torch.float32),)
+    source = _reload(tmp_path / "local.pt2", torch.export.export(LocalWrites(), args))
+    workload = _workload(tmp_path, monkeypatch, Program("forward", source, args))
+    out = tmp_path / "bundle"
+    with pytest.raises(CaptureError, match="uninitialized replay storage"):
+        capture(workload, format="as_authored", out=out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(("left_end", "right_start", "right_end", "complete"), [
+    (3, 3, 6, True),
+    (2, 3, 6, False),
+    (4, 2, 6, True),
+    (4, 2, 5, False),
+], ids=["complementary", "gap", "overlap", "overlap-with-gap"])
+def test_saved_export_checks_union_of_private_writes(tmp_path, monkeypatch,
+                                                    left_end, right_start, right_end, complete):
+    class LocalWrites(torch.nn.Module):
+        def forward(self, x):
+            local = torch.empty_like(x)
+            local[:, :left_end].copy_(x[:, :left_end])
+            local[:, right_start:right_end].copy_(x[:, right_start:right_end])
+            return local.add_(1)
+
+    args = (torch.arange(12, dtype=torch.float32).view(2, 6),)
+    source = _reload(tmp_path / "local.pt2", torch.export.export(LocalWrites(), args))
+    workload = _workload(tmp_path, monkeypatch, Program("forward", source, args))
+    out = tmp_path / "bundle"
+    if not complete:
+        with pytest.raises(CaptureError, match="add_ reads potentially uninitialized replay storage"):
+            capture(workload, format="as_authored", out=out)
+        assert not out.exists()
+        return
+
+    bundle = capture(workload, format="as_authored", out=out)
+    (program,) = validate_bundle(bundle)["programs"]
+    (output,) = program["results"]
+    golden = _load_tensor(bundle / program["dir"], output, "golden")
+    assert torch.equal(golden, args[0] + 1)
+
+
+def test_saved_export_asserts_metadata_on_fresh_storage(tmp_path, monkeypatch):
+    class AssertsMetadata(torch.nn.Module):
+        def forward(self, x):
+            local = torch.empty_like(x)
+            torch.ops.aten._assert_tensor_metadata.default(local, dtype=torch.float32,
+                                                           device=torch.device("cpu"), layout=torch.strided)
+            return local.copy_(x).add_(1)
+
+    args = (torch.arange(4, dtype=torch.float32),)
+    source = _reload(tmp_path / "local.pt2", torch.export.export(AssertsMetadata(), args))
+    assert any(node.target is torch.ops.aten._assert_tensor_metadata.default for node in source.graph.nodes)
+    workload = _workload(tmp_path, monkeypatch, Program("forward", source, args))
+    bundle = capture(workload, format="as_authored", out=tmp_path / "bundle")
+    (program,) = validate_bundle(bundle)["programs"]
+    (output,) = program["results"]
+    golden = _load_tensor(bundle / program["dir"], output, "golden")
+    assert torch.equal(golden, args[0] + 1)
+
+
+@pytest.mark.parametrize(("factory", "allocation", "message"), [
+    (lambda x: torch.empty((2,)), torch.ops.aten.empty.memory_format, "clone reads potentially"),
+    (lambda x: x.new_empty((2,)), torch.ops.aten.new_empty.default, "clone reads potentially"),
+    (lambda x: torch.empty_strided((2,), (1,)), torch.ops.aten.empty_strided.default, "empty_strided may create"),
+    (lambda x: x.new_empty_strided((2,), (1,)), torch.ops.aten.new_empty_strided.default,
+     "new_empty_strided may create"),
+    (lambda x: torch.ops.aten.empty_permuted.default((2,), (0,)), torch.ops.aten.empty_permuted.default,
+     "empty_permuted may create"),
+    (lambda x: torch.ops.aten.resize.default(x[:1].clone(), (2,)), torch.ops.aten.resize.default,
+     "resize may create"),
+], ids=["empty", "new_empty", "empty_strided", "new_empty_strided", "empty_permuted", "resize"])
+def test_saved_export_refuses_clone_of_uninitialized_storage(tmp_path, monkeypatch, factory, allocation, message):
+    class LocalWrites(torch.nn.Module):
+        def forward(self, x):
+            return factory(x).clone().add_(x)
+
+    args = (torch.arange(2, dtype=torch.float32),)
+    source = _reload(tmp_path / "local.pt2", torch.export.export(LocalWrites(), args))
+    assert any(node.target is allocation for node in source.graph.nodes)
+    workload = _workload(tmp_path, monkeypatch, Program("forward", source, args))
+    out = tmp_path / "bundle"
+    with pytest.raises(CaptureError, match=f"{message} uninitialized replay storage"):
+        capture(workload, format="as_authored", out=out)
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("operation", ["add_", "batch_norm"])
 def test_saved_export_refuses_layout_dependent_input_mutation(tmp_path, monkeypatch, operation):
     class Mutates(torch.nn.Module):

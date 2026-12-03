@@ -4255,6 +4255,118 @@ def decompose_upsample_nearest2d(operands, meta, node_name):
     return _decompose_upsample2d(operands, meta, node_name, nearest=True, align_arg=None)
 
 
+def _antialias_bilinear2d_axis(source, axis, extent, *, fused):
+    from xdsl.dialects.arith import AddfOp, MulfOp
+    from xdsl.dialects.builtin import f32
+    from xdsl.dialects.math import FmaOp
+    from xdsl.dialects.tensor import ConcatOp, ExtractSliceOp
+
+    def accumulate(args, _):
+        value, weight, accumulator = args
+        if fused:
+            op = FmaOp(value, weight, accumulator)
+            return [op], op.result
+        product = MulfOp(value, weight)
+        summed = AddfOp(accumulator, product.result)
+        return [product, summed], summed.result
+
+    if extent == 1:
+        segments = [(0, 1, (0.5, 0.5))]
+    else:
+        segments = [(0, 1, (3 / 7, 3 / 7, 1 / 7))]
+        if extent > 2:
+            segments.append((1, extent - 2, (1 / 8, 3 / 8, 3 / 8, 1 / 8)))
+        segments.append((2 * extent - 3, 1, (1 / 7, 3 / 7, 3 / 7)))
+
+    shape = _shape_of(source)
+    strides = [1] * len(shape)
+    strides[axis] = 2
+    coefficient_type = TensorType(f32, [1] * len(shape))
+    operations, pieces = [], []
+    for start, length, weights in segments:
+        segment = list(shape)
+        segment[axis] = length
+        result_type = TensorType(f32, segment)
+        accumulator = None
+        for tap, weight in enumerate(weights):
+            offsets = [0] * len(shape)
+            offsets[axis] = start + tap
+            value = ExtractSliceOp.from_static_parameters(source, offsets, segment, strides)
+            coefficient_ops, coefficient = _splat_scalar(weight, coefficient_type)
+            inputs = [value.result, coefficient]
+            if accumulator is not None:
+                inputs.append(accumulator)
+            maps = [_broadcast_map(_shape_of(value), segment) for value in inputs]
+            build = _bin_build(MulfOp) if accumulator is None else accumulate
+            body, accumulator = _elementwise(inputs, result_type, build, input_maps=maps)
+            operations.extend([value, *coefficient_ops, *body])
+        pieces.append(accumulator)
+    if len(pieces) == 1:
+        return operations, pieces[0]
+    shape[axis] = extent
+    concat = ConcatOp(inputs=pieces, dim=axis, result_type=TensorType(f32, shape))
+    return [*operations, concat], concat.result
+
+
+def decompose_antialias_bilinear2d(operands, meta, node_name):
+    import torch
+
+    from xdsl.dialects.builtin import DYNAMIC_INDEX, f32
+    from xdsl.dialects.func import CallOp
+
+    source = operands[0]
+    in_shape = _shape_of(source)
+    output = meta["val"]
+    out_shape = _static_shape(output.shape)
+    elem = _element_type_from_meta(meta)
+    target = meta["_aten_target"]
+    capability = torch.backends.cpu.get_cpu_capability()
+    kwargs = meta.get("_fx_kwargs", {})
+    output_size = _fx_arg(meta, 1, kwargs.get("output_size"))
+    align = _fx_arg(meta, 2, kwargs.get("align_corners"))
+    if target.endswith(".vec"):
+        scales = _fx_arg(meta, 3, kwargs.get("scale_factors"))
+        if scales is None:
+            scales = (None, None)
+    else:
+        scales = (_fx_arg(meta, 3, kwargs.get("scales_h")), _fx_arg(meta, 4, kwargs.get("scales_w")))
+
+    if (
+        in_shape is None or len(in_shape) != 4 or len(out_shape) != 4 or in_shape[:2] != out_shape[:2]
+        or _t_elem(source) != f32 or elem != f32 or output.device.type != "cpu" or align is not False
+        or capability not in ("DEFAULT", "AVX2", "AVX512")
+        or any(dim <= 0 for dim in (*in_shape, *out_shape))
+        or out_shape[3] == 1 and in_shape != out_shape
+        or output_size is not None and (
+            not isinstance(output_size, (tuple, list)) or list(output_size) != out_shape[2:]
+        )
+        or not isinstance(scales, (tuple, list)) or len(scales) != 2
+        or any(
+            length not in (extent, 2 * extent) or length > 1 << 23
+            or scale is not None and scale != extent / length
+            for length, extent, scale in zip(in_shape[2:], out_shape[2:], scales, strict=True)
+        )
+    ):
+        result_shape = [DYNAMIC_INDEX if dim == -1 else dim for dim in out_shape]
+        call = CallOp(target.replace(".", "_"), operands, [TensorType(elem, result_shape)])
+        return DecompResult(ops=[call], result=call.res[0], region_ids=[], pattern_hint="resize")
+
+    operations = []
+    for axis in (3, 2):
+        if in_shape[axis] != out_shape[axis]:
+            axis_ops, source = _antialias_bilinear2d_axis(
+                source, axis, out_shape[axis], fused=capability != "DEFAULT",
+            )
+            operations.extend(axis_ops)
+    if not operations:
+        return DecompResult(ops=[], result=source, region_ids=[], pattern_hint="resize")
+    rid = _next_region_id("resize")
+    for op in operations:
+        _attach_region_id(op, rid)
+        op.attributes["prov.family"] = StringAttr("resize")
+    return DecompResult(ops=operations, result=source, region_ids=[rid], pattern_hint="resize")
+
+
 def decompose_select_int(operands, meta, node_name):
     """aten.select.int(input, dim, index) -> rank-reducing tensor.extract_slice (family slice)."""
     if not operands or not isinstance(operands[0].type, TensorType):
@@ -4380,11 +4492,7 @@ def _silu_build(args, out_elem):
 
 
 def decompose_sigmoid(operands, meta, node_name):
-    """aten.sigmoid.default(input) -> 1/(1+exp(-x)) via linalg.generic."""
-    real = _unary_elementwise(operands, meta, "sigmoid", _sigmoid_build)
-    if real is not None:
-        return real
-    return _opaque_decomp("aten_sigmoid", operands, meta, "elementwise", pattern_hint="sigmoid")
+    return _decompose_activation(operands, meta, "sigmoid", _sigmoid_build)
 
 
 def decompose_neg(operands, meta, node_name):
@@ -4398,7 +4506,10 @@ def decompose_neg(operands, meta, node_name):
 
 
 def decompose_silu(operands, meta, node_name):
-    """aten.silu.default(input) with framework division and half opmath."""
+    return _decompose_activation(operands, meta, "silu", _silu_build)
+
+
+def _decompose_activation(operands, meta, kind, build):
     from xdsl.dialects.builtin import BFloat16Type, Float16Type, f32
 
     elem = _t_elem(operands[0]) if operands else None
@@ -4413,7 +4524,7 @@ def decompose_silu(operands, meta, node_name):
         # rounds once. Rounding the sigmoid's intermediate values to half is
         # a different operation, even when exp itself uses a wider libm call.
         wide = _cast_tensor(operands[0], shape, f32)
-        real = _unary_elementwise([wide[1]], meta, "silu", _silu_build, out_elem=f32)
+        real = _unary_elementwise([wide[1]], meta, kind, build, out_elem=f32)
         if real is not None:
             narrow = _cast_tensor(real.result, shape, elem)
             for op in [*wide[0], *narrow[0]]:
@@ -4421,10 +4532,10 @@ def decompose_silu(operands, meta, node_name):
             real.ops = [*wide[0], *real.ops, *narrow[0]]
             real.result = narrow[1]
             return real
-    real = _unary_elementwise(operands, meta, "silu", _silu_build)
+    real = _unary_elementwise(operands, meta, kind, build)
     if real is not None:
         return real
-    return _opaque_decomp("aten_silu", operands, meta, "elementwise", pattern_hint="silu")
+    return _opaque_decomp("aten_" + kind, operands, meta, "elementwise", pattern_hint=kind)
 
 
 def decompose_sub_tensor(operands, meta, node_name):
@@ -7612,6 +7723,8 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten.max_pool2d_with_indices.default": decompose_max_pool2d,
     "aten.adaptive_avg_pool2d.default": decompose_adaptive_avg_pool2d,
     "aten.upsample_bilinear2d.vec": decompose_upsample_bilinear2d,
+    "aten._upsample_bilinear2d_aa.default": decompose_antialias_bilinear2d,
+    "aten._upsample_bilinear2d_aa.vec": decompose_antialias_bilinear2d,
     "aten.upsample_nearest2d.vec": decompose_upsample_nearest2d,
     # torch.fft: real DFT contractions, complex carried as a trailing (re, im) pair.
     "aten._fft_r2c.default": decompose_fft_r2c,
