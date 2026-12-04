@@ -43,6 +43,7 @@ def _canonicalize_fx_target_str(s: str) -> str:
 from xdsl.dialects.builtin import (
     ArrayAttr,
     BFloat16Type,
+    DictionaryAttr,
     FlatSymbolRefAttr,
     Float16Type,
     Float32Type,
@@ -61,7 +62,7 @@ def FlatSymbolRefAttr_ref(name: str) -> FlatSymbolRefAttr:
     return FlatSymbolRefAttr(name)
 
 
-from xdsl.ir import Attribute, Block, Operation, Region, SSAValue
+from xdsl.ir import Attribute, Block, BlockArgument, Operation, Region, SSAValue
 from xdsl.printer import Printer
 
 from m2m.ir.decompositions import (
@@ -509,7 +510,7 @@ class FXImporter:
                 fx_node=node.name, level="warning", message=f"while_loop->scf.for failed: {e}"))
             return False
 
-    def import_graph(self, exported_program: Any) -> ModuleOp:
+    def import_graph(self, exported_program: Any, *, source_results=()) -> ModuleOp:
         """Convert an ExportedProgram's FX graph to an xDSL module."""
         reset_region_counters()
         self._pending_extern_funcs = []
@@ -1098,6 +1099,19 @@ class FXImporter:
                 if "prov.op" not in op.attributes:
                     op.attributes["prov.op"] = StringAttr(kind)
                 op.attributes["prov.family"] = StringAttr(fam)
+
+        result_bindings = {}
+        for (site, index), node in source_results:
+            value = value_map.get(node.name)
+            if value is None:
+                raise ValueError(f"No imported SSA value for source result {site}[{index}]")
+            owner = main_func if isinstance(value, BlockArgument) else value.owner
+            result_bindings.setdefault(owner, []).append(
+                DictionaryAttr({"site": StringAttr(site), "index": IntegerAttr(index, 64),
+                                "position": IntegerAttr(value.index, 64)})
+            )
+        for owner, bindings in result_bindings.items():
+            owner.attributes["prov.source_results"] = ArrayAttr(bindings)
 
         try:
             module.verify()

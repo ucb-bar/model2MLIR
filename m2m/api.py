@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import Counter
+import operator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -150,6 +151,46 @@ def _bind_bf16_batch_norm_layouts(exported: Any, example_inputs: tuple[Any, ...]
             node.meta["val"] = recorded.fake_mode.from_tensor(actual, static_shapes=True)
 
 
+def _prepare_with_source_results(original, example_inputs, source_results):
+    import torch
+    from torch.export.graph_signature import OutputKind, OutputSpec, TensorArgument
+
+    if not source_results:
+        return prepare_program(original, example_inputs), ()
+    graph = original.graph
+    output = next(node for node in graph.nodes if node.op == "output")
+    original_outputs = output.args[0]
+    nodes = {node.name: node for node in graph.nodes}
+    requested = []
+    for site, index in source_results:
+        node = nodes[site]
+        value = node.meta.get("val")
+        if isinstance(value, (tuple, list)) and 0 <= index < len(value):
+            with graph.inserting_before(output):
+                node = graph.call_function(operator.getitem, (node, index))
+            node.meta["val"] = value[index]
+        elif index != 0 or not isinstance(value, torch.Tensor):
+            raise ValueError(f"Invalid source result {site}[{index}]")
+        requested.append(node)
+    output.args = ((*original_outputs, *requested),)
+    original.graph_signature.output_specs.extend(OutputSpec(OutputKind.USER_OUTPUT, TensorArgument(node.name), None)
+                                                 for node in requested)
+    signature = original.module_call_graph[0].signature
+    out_spec = signature.out_spec
+    signature.out_spec = torch.utils._pytree.tree_structure(tuple(range(len(output.args[0]))))
+    original.graph_module.recompile()
+
+    prepared = prepare_program(original, example_inputs)
+    output = next(node for node in prepared.graph.nodes if node.op == "output")
+    count = len(requested)
+    retained = output.args[0][-count:]
+    output.args = (output.args[0][:-count],)
+    del prepared.graph_signature.output_specs[-count:]
+    prepared.module_call_graph[0].signature.out_spec = out_spec
+    prepared.graph_module.recompile()
+    return prepared, tuple(zip(source_results, retained, strict=True))
+
+
 def _convert_exported_program(
     original: Any,
     example_inputs: tuple[Any, ...],
@@ -157,6 +198,7 @@ def _convert_exported_program(
     func_name: str = "forward",
     conv_lowering: str | None,
     decompositions: dict | None,
+    source_results=(),
 ) -> ConversionResult:
     """Lower a private export that conversion may rewrite in place."""
     from m2m.coverage import original_sites, trace_sites
@@ -165,13 +207,13 @@ def _convert_exported_program(
 
     sites = original_sites(original, extra_targets=decompositions or ())
     _bind_bf16_batch_norm_layouts(original, example_inputs)
-    exported = prepare_program(original, example_inputs)
+    exported, source_values = _prepare_with_source_results(original, example_inputs, source_results)
     provenance = trace_sites(exported, sites)
     importer = FXImporter(func_name=func_name, dynamic_decompositions=dict(decompositions or {}))
     selection = (builtin_decompositions.conv_lowering(conv_lowering) if conv_lowering is not None
                  else contextlib.nullcontext())
     with selection:
-        module = importer.import_graph(exported)
+        module = importer.import_graph(exported, source_results=source_values)
     errors = [d.message for d in importer.diagnostics if d.level == "error"]
     if errors:
         raise ConversionError(f"{len(errors)} import errors: {errors[:3]}")
