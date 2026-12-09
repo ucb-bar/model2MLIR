@@ -26,6 +26,11 @@ ops), register it in `DECOMPOSITION_TABLE`, and add a test that compares execute
 interpreted results with PyTorch, including edge values (NaN, infinities, signed
 zero, integer bounds).
 
+Tests that override xDSL interpreter implementations (`@impl` in an
+`InterpreterFunctions` class) receive and must return scalars as `FloatAttr` or
+`IntegerAttr` (xDSL 0.75 and later), not Python numbers: read `arg.value.data` and
+wrap each result in the op's result type.
+
 ## Checks
 
 ```sh

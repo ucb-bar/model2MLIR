@@ -48,10 +48,12 @@ def test_contiguous_bf16_batch_norm_uses_f32_affine(weight_rank, bias_rank):
 def _rounded(op_type, function):
     @impl(op_type)
     def evaluate(self, interpreter, op, args):
+        # xDSL >= 0.75 interpreters pass and return scalars as FloatAttr (xdsl#6680, #6612): unwrap with
+        # `.value.data` and wrap each result in the op's result type.
         with np.errstate(all="ignore"):
-            value = function(*(np.float32(arg) for arg in args))
+            value = function(*(np.float32(arg.value.data) for arg in args))
         dtype = op.result.type
-        return dtype.unpack(dtype.pack([value]), 1)
+        return (builtin.FloatAttr(dtype.round(float(value)), dtype),)
     return evaluate
 
 

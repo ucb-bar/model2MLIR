@@ -36,18 +36,20 @@ _fmaf.restype = c_float
 
 @register_impls
 class _ResizeFunctions(InterpreterFunctions):
+    # xDSL >= 0.75 interpreters pass and return scalars as FloatAttr (xdsl#6680, #6612): unwrap with
+    # `.value.data` and wrap each result in the op's result type.
     @impl(arith.MulfOp)
     def mul(self, interpreter, op, args):
-        return (c_float(args[0] * args[1]).value,)
+        return (builtin.FloatAttr(c_float(args[0].value.data * args[1].value.data).value, op.result.type),)
 
     @impl(math.FmaOp)
     def fma(self, interpreter, op, args):
-        return (_fmaf(*args),)
+        return (builtin.FloatAttr(_fmaf(*(arg.value.data for arg in args)), op.result.type),)
 
     @impl(tensor.SplatOp)
     def splat(self, interpreter, op, args):
         shape = op.result.type.get_shape()
-        return (_tensor(np.full(shape, args[0], dtype=np.float32)),)
+        return (_tensor(np.full(shape, args[0].value.data, dtype=np.float32)),)
 
     @impl(tensor.ExtractSliceOp)
     def extract_slice(self, interpreter, op, args):
