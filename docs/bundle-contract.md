@@ -16,13 +16,33 @@ complete interface between the two: a consumer never imports `m2m`.
     inputs.npz                      every user input, keyed by argument name
     outputs.npz                     golden outputs out0, out1, ... of the converted program
     reference_fp32.npz              int8 only: the float program's outputs on the same inputs
-    int8_conversions.npz            int8 only: c0, c1, ...: the value of every float -> int8 conversion
+    int8_conversions.npz            when marked: c0, c1, ... for the float -> int8 conversions
+    source.pt2                     optional: deployed PyTorch export from --keep-exports
+    pytorch.fx.py                  optional: original FX text from --emit-fx
+    torchao.fx.py                  optional: converted PT2E FX text, when produced
+    deployed.fx.py                 optional: deployed int8 FX text from --emit-fx
   inspect/                          written by `m2m inspect`; not part of the contract
 ```
 
 A program with E4M3FN or BF16 inputs or outputs stores the corresponding file as
 `inputs.safetensors` or `outputs.safetensors` so that its header preserves the
 logical `F8_E4M3` or `BF16` dtype. The manifest names the file for each tensor.
+
+`m2m capture --keep-exports` pins each deployed `source.pt2` in the file
+manifest. This is the source given to the importer after applying any
+quantization recipe and before model2MLIR decomposition. It can be re-imported
+with the recorded inputs to recover exact FX-to-SSA bindings. The default
+bundle layout does not store the export.
+
+`m2m capture --emit-fx` pins readable FX text from the same capture. Every program
+gets `pytorch.fx.py`. An int8 capture adds `torchao.fx.py` from TorchAO's
+`convert_pt2e` before recipe-specific epilogue rewrites, and `deployed.fx.py`
+when model2MLIR integerizes the result for import.
+The FX text is for inspection. Use `source.pt2` to replay the deployed graph.
+
+An `as_authored` capture of a saved deployed export records its existing
+conversion marks and CPU conversion tensors when present. Mark indices must be
+unique and consecutive from zero in each program.
 
 ## `bundle.json`
 
@@ -75,6 +95,8 @@ Each `programs[]` entry:
 | `arguments[]` | in function-argument order: `index`, `name`, `kind` (`input`, `parameter`, `buffer`, `constant`), `target` (state-dict key or null), `dtype`, `shape`, `source` (`inputs.npz` or `weights.safetensors`), `key` |
 | `results[]` | `index`, `dtype`, `shape`, `golden` file and `key` |
 | `aten_ops` | ATen operator counts of the decomposed program that was imported |
+| `original_aten_sites`, `deployed_aten_sites` | Calls in the original and deployed exports, including each overload and its observed operand signature |
+| `framework_aten_bindings` | Optional map from deployed call to original call IDs, recorded by carrying the source labels through TorchAO and integerization. A deployed call can combine several source calls. Generated calls without a carried origin have no entry. |
 | `census` | `ops`, `integer_contractions`, `float_contractions`, `quantize_ops`, `int8_conversions`, `opaque_calls` |
 | `quantization` | int8: `annotated` per family, `refused_by_placement`, `sums_and_means_left_in_float`, `calibration_samples`, `attention_spelled`, `static_heads` (`rewritten` sites, their `integer_contractions`, per-site `planes` and `verification`), `epilogue` (`by_exit`, `kept`), `float_island`, `bias_grid`, `integerized` (quantized contraction nodes rewritten), `integer_contractions` (all integer contractions emitted: one per batch slice of a batched product), `integer_reference.status`, `agreement` with `reference_fp32` (`cosine`, `max_abs`, `rel_rmse`), `int8_conversions` (count), `int8_conversion_refinement` (per conversion `k`: 1, or `128**j` for the j-th finer attention plane of an operand, whose grid is that much finer than its first plane's) |
 

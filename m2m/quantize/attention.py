@@ -40,7 +40,7 @@ SCALE_FLOOR = 1.1754943508222875e-38
 MIN_REDUCTION = 16
 #: Samples the per-site check reads: the capture input, then the calibration stream.
 AGREEMENT_SAMPLE_LIMIT = 64
-_INHERITED_META = ("nn_module_stack", "source_fn_stack", "stack_trace", "from_node")
+_INHERITED_META = ("nn_module_stack", "source_fn_stack", "stack_trace", "from_node", "custom")
 _RECORDS: dict[int, dict] = {}
 _CHECKS: dict[int, dict] = {}
 

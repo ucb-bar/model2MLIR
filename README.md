@@ -18,6 +18,26 @@ Python.
 
 ## Capture
 
+Run a small CPU workload from the checkout with the default static W8A8 recipe.
+Pass a recipe path to `m2m recipe` to validate a custom recipe and print its hash.
+
+```sh
+mkdir -p out
+m2m recipe > out/w8a8.json
+m2m capture tests/fixtures/workloads/tiny_mix --format int8 --recipe out/w8a8.json \
+    --emit-fx --keep-exports --inspect --out out/capture
+```
+
+The workload provides the PyTorch model, example inputs, and calibration samples
+through its `workload.toml` entry point. Each captured program has a
+`programs/<program>/` directory with its MLIR and CPU goldens. With `--emit-fx`,
+inspect `pytorch.fx.py` for the original export, `torchao.fx.py` for the
+converted PT2E graph when one is produced, and `deployed.fx.py` for the
+integerized graph sent to the importer. `--keep-exports` also saves the replayable
+`source.pt2`. The bundle manifest records the recipe and calibration counts.
+
+Examples using the built-in workloads:
+
 ```sh
 m2m capture resnet50_v1_5 --format fp32 --out out/resnet50_v1_5/fp32 --inspect
 m2m capture tiny_llama --format int8 --recipe tests/fixtures/recipes/merlin_tiny_llama.json \

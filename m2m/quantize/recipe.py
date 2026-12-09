@@ -139,12 +139,14 @@ def _tensor_spec(spec: Any, *, role: str) -> None:
         raise RecipeError(f"{role}.channels_per_scale: a positive integer on weight channel scales")
 
 
-def _dynamic(block: Any, families: list[str]) -> None:
+def _dynamic(block: Any, families: list[str] | tuple[str, ...]) -> None:
     if not isinstance(block, Mapping) or block.get("schema") != "dynamic_contractions":
         raise RecipeError("dynamic: a dynamic_contractions block")
     if unknown := sorted(set(block) - _DYNAMIC_FIELDS):
         raise RecipeError(f"dynamic: fields {unknown} are not realized by this frontend")
-    if list(block.get("families") or ()) != [ACTIVATION_CONTRACTION] or ACTIVATION_CONTRACTION not in families:
+    selected = block.get("families")
+    if (not isinstance(selected, (list, tuple)) or tuple(selected) != (ACTIVATION_CONTRACTION,)
+            or ACTIVATION_CONTRACTION not in families):
         raise RecipeError("dynamic.families: static per-head scales cover activation_contraction only")
     if block.get("scales") != "static_heads":
         raise RecipeError(f"dynamic.scales: only 'static_heads' is realized, got {block.get('scales')!r}")
@@ -178,8 +180,10 @@ def _validate(raw: Mapping[str, Any]) -> None:
         raise RecipeError("accumulator_dtype: only int32 accumulation is realized")
     _tensor_spec(raw.get("activation"), role="activation")
     _tensor_spec(raw.get("weight"), role="weight")
-    families = list(raw.get("families") or ())
-    if CONTRACTION not in families or set(families) - set(FAMILIES) or len(set(families)) != len(families):
+    families = raw.get("families")
+    if (not isinstance(families, (list, tuple))
+            or any(family not in FAMILIES for family in families)
+            or CONTRACTION not in families or len(set(families)) != len(families)):
         raise RecipeError(f"families: 'contraction' plus any of {FAMILIES[1:]}, got {families}")
     if ACTIVATION_CONTRACTION in families and not raw.get("dynamic"):
         raise RecipeError("families: activation_contraction is realized with static per-head scales (dynamic)")
@@ -194,17 +198,25 @@ def _validate(raw: Mapping[str, Any]) -> None:
             check(raw["epilogue"])
         except EpilogueError as error:
             raise RecipeError(f"epilogue: {error}") from error
-    recovery = raw.get("recovery") or {}
-    if not isinstance(recovery, Mapping) or any(recovery.values()):
-        raise RecipeError(f"recovery: {sorted(k for k, v in recovery.items() if v)} are not realized")
+    recovery = raw.get("recovery")
+    if recovery is not None:
+        if not isinstance(recovery, Mapping):
+            raise RecipeError("recovery: expected an object")
+        if active := sorted(key for key, value in recovery.items() if value):
+            raise RecipeError(f"recovery: {active} are not realized")
     island = raw.get("float_island")
     if island is not None:
         from m2m.quantize.epilogue import ISLAND_OPS
 
-        if not isinstance(island, Mapping) or island.get("dtype") != "fp32" or set(island) != {"dtype", "ops"} \
-                or set(island["ops"]) - set(ISLAND_OPS):
+        if (not isinstance(island, Mapping) or island.get("dtype") != "fp32"
+                or set(island) != {"dtype", "ops"} or not isinstance(island["ops"], (list, tuple))
+                or any(not isinstance(op, str) or op not in ISLAND_OPS for op in island["ops"])):
             raise RecipeError(f"float_island: fp32 over operations among {sorted(ISLAND_OPS)}")
-    policy = raw.get("framework_capture_policy") or {}
+    policy = raw.get("framework_capture_policy")
+    if policy is None:
+        policy = {}
+    if not isinstance(policy, Mapping):
+        raise RecipeError("framework_capture_policy: expected an object")
     if set(policy) - {"calibration_count", "observer_epsilon", "basis"}:
         raise RecipeError(f"framework_capture_policy: fields {sorted(set(policy) - {'calibration_count', 'observer_epsilon', 'basis'})} "
                           "are not realized")
@@ -229,6 +241,8 @@ def load_recipe(recipe: str | Path | Mapping[str, Any] | None = None) -> Recipe:
         raw = recipe
     else:
         raw = json.loads(Path(recipe).read_text())
+    if not isinstance(raw, Mapping):
+        raise RecipeError("recipe must be a JSON object")
     raw = copy.deepcopy(dict(raw))
     _validate(raw)
     return Recipe(body=raw)
@@ -412,7 +426,7 @@ def bias_onto_accumulator_grid(graph_module: Any) -> dict[str, Any]:
 
 
 _SDPA_FIELDS = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
-_INHERITED_META = ("nn_module_stack", "source_fn_stack", "stack_trace", "from_node")
+_INHERITED_META = ("nn_module_stack", "source_fn_stack", "stack_trace", "from_node", "custom")
 
 
 def spell_attention(graph_module: Any) -> list[dict[str, Any]]:

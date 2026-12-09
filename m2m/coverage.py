@@ -35,25 +35,82 @@ def signature(value):
     return str(value)
 
 
-def original_sites(exported, *, extra_targets=()):
-    rows = {}
+def _call_sites(exported, extra_targets=()):
     for path, graph in exported.graph_module.named_modules():
         if not isinstance(graph, torch.fx.GraphModule):
             continue
         for node in graph.graph.nodes:
             target = str(node.target)
             if node.op == "call_function" and (target.startswith("aten.") or target in extra_targets):
-                record = rows[id(graph.graph), node.name, target] = {
-                    "site": (path + "/" if path else "") + node.name,
-                    "overload": target,
-                    "args": signature(node.args),
-                    "kwargs": signature(node.kwargs),
-                    "result": signature(node.meta.get("val")),
-                    "decomposed_nodes": [],
-                }
-                if target in extra_targets and (schema := getattr(node.target, "_schema", None)) is not None:
-                    record["schema"] = str(schema)
+                yield (id(graph.graph), node.name, target), node, (path + "/" if path else "") + node.name
+
+
+def original_sites(exported, *, extra_targets=()):
+    rows = {}
+    for key, node, site in _call_sites(exported, extra_targets):
+        target = key[-1]
+        record = rows[key] = {
+            "site": site,
+            "overload": target,
+            "args": signature(node.args),
+            "kwargs": signature(node.kwargs),
+            "result": signature(node.meta.get("val")),
+            "decomposed_nodes": [],
+        }
+        if target in extra_targets and (schema := getattr(node.target, "_schema", None)) is not None:
+            record["schema"] = str(schema)
     return rows
+
+
+def seed_lineage(exported):
+    """Label the original ATen calls before the graph is handed to TorchAO."""
+    sites = original_sites(exported)
+    for _, node, site in _call_sites(exported):
+        carry_lineage(node, origin=site)
+    return list(sites.values())
+
+
+def carry_lineage(node, *sources, origin=None):
+    """Record the framework owners of an explicit FX rewrite."""
+    custom = node.meta.get("custom") or {}
+    origins = set(custom.get("m2m_lineage", ()))
+    if origin is not None:
+        origins = {origin}
+    else:
+        for source in sources:
+            origins.update((source.meta.get("custom") or {}).get("m2m_lineage", ()))
+    if origins:
+        node.meta["custom"] = {**custom, "m2m_lineage": sorted(origins)}
+
+
+def framework_bindings(exported, framework, deployed):
+    """Join the two exported call inventories via metadata carried through the rewrite."""
+    framework_ids = {row["site"] for row in framework}
+    deployed_ids = {row["site"] for row in deployed}
+    bindings = {}
+    for _, node, site in _call_sites(exported):
+        lineage = (node.meta.get("custom") or {}).get("m2m_lineage")
+        if site not in deployed_ids or not lineage:
+            continue
+        if not set(lineage) <= framework_ids:
+            raise ValueError(f"{site}: unknown framework source in TorchAO lineage")
+        bindings[site] = sorted(set(lineage))
+    return dict(sorted(bindings.items()))
+
+
+def check_framework_bindings(program):
+    """Validate an optional bridge between the two call inventories."""
+    if "framework_aten_bindings" not in program:
+        return
+    framework = {row["site"] for row in program["original_aten_sites"]}
+    deployed = {row["site"] for row in program["deployed_aten_sites"]}
+    bindings = program["framework_aten_bindings"]
+    if not isinstance(bindings, dict) or not bindings.keys() <= deployed:
+        raise ValueError("framework_aten_bindings has an unknown deployed call")
+    for origins in bindings.values():
+        if (not isinstance(origins, list) or not origins or any(not isinstance(site, str) for site in origins)
+                or len(set(origins)) != len(origins) or not set(origins) <= framework):
+            raise ValueError("framework_aten_bindings has invalid framework calls")
 
 
 def trace_sites(prepared, originals):

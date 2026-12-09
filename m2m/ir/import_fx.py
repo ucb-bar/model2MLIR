@@ -368,6 +368,8 @@ class FXImporter:
     explicit_blackboxes: set[str] = field(default_factory=set)
     dynamic_decompositions: dict[str, DecompFn] = field(default_factory=dict)
     func_name: str = "forward"
+    values: dict[str, SSAValue] = field(default_factory=dict, init=False, repr=False)
+    operations: dict[Operation, str] = field(default_factory=dict, init=False, repr=False)
 
     @property
     def decomposition_coverage(self) -> float:
@@ -516,6 +518,7 @@ class FXImporter:
         self._pending_extern_funcs = []
         graph = exported_program.graph
         nodes = list(graph.nodes)
+        self.operations = {}
 
         placeholders = [n for n in nodes if n.op == "placeholder"]
         call_nodes = [n for n in nodes if n.op == "call_function"]
@@ -644,6 +647,7 @@ class FXImporter:
                     for op in (axis, extent):
                         _forward_fx_meta(op, node.meta, "shape_extent")
                         block.add_op(op)
+                        self.operations[op] = node.name
                     value_map[node.name] = extent.result
                     self.decomposed_count += 1
                     continue
@@ -666,6 +670,7 @@ class FXImporter:
                         for op in (constant, compare, assertion):
                             _forward_fx_meta(op, node.meta, "shape_guard")
                             block.add_op(op)
+                            self.operations[op] = node.name
                     self.decomposed_count += 1
                     continue
             if node.target in (operator.ge, operator.le) and len(node.args) == 2:
@@ -680,6 +685,7 @@ class FXImporter:
                     for op in (constant, compare):
                         _forward_fx_meta(op, node.meta, "shape_guard")
                         block.add_op(op)
+                        self.operations[op] = node.name
                     value_map[node.name] = compare.result
                     self.decomposed_count += 1
                     continue
@@ -694,6 +700,7 @@ class FXImporter:
                     assertion = cf.AssertOp(condition, message)
                     _forward_fx_meta(assertion, node.meta, "shape_guard")
                     block.add_op(assertion)
+                    self.operations[assertion] = node.name
                     self.decomposed_count += 1
                     continue
             if (node.target is torch.ops.aten._assert_async.msg
@@ -712,6 +719,7 @@ class FXImporter:
                     emitted.verify()
                     _forward_fx_meta(emitted, node.meta, "assert")
                     block.add_op(emitted)
+                    self.operations[emitted] = node.name
                 self.decomposed_count += 1
                 continue
             if node.target == torch.ops.aten._assert_tensor_metadata.default:
@@ -770,6 +778,7 @@ class FXImporter:
                     for emitted in block.ops:
                         if emitted not in preceding:
                             _forward_fx_meta(emitted, node.meta)
+                            self.operations[emitted] = node.name
                     continue
             result_type = node_types.get(node.name)
             if result_type is None:
@@ -796,6 +805,7 @@ class FXImporter:
                 )
                 _forward_fx_meta(op, node.meta)
                 block.add_op(op)
+                self.operations[op] = node.name
                 value_map[node.name] = op.results[0]
                 self.decomposed_count += 1
                 continue
@@ -968,6 +978,7 @@ class FXImporter:
                                 ensure_external_decl(op)
                             _forward_fx_meta(op, meta, result.pattern_hint)
                             block.add_op(op)
+                            self.operations[op] = node.name
 
                         if result.result is not None:
                             value_map[node.name] = result.result
@@ -1124,6 +1135,7 @@ class FXImporter:
                 )
             )
 
+        self.values = value_map
         return module
 
     def get_ir_text(self, module: ModuleOp) -> str:

@@ -148,6 +148,7 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False,
     """Check a bundle against the contract; returns ``bundle.json`` or raises ``BundleError``."""
     from xdsl.dialects.builtin import StringAttr, TensorType
 
+    from m2m.coverage import check_framework_bindings
     from m2m.ir.text import parse_module
 
     bundle_dir = Path(bundle_dir)
@@ -157,6 +158,10 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False,
         problems.append(f"schema is {manifest.get('schema')!r}, expected {SCHEMA!r}")
     for program in manifest.get("programs", []):
         name, directory = program["name"], bundle_dir / program["dir"]
+        try:
+            check_framework_bindings(program)
+        except (KeyError, TypeError, ValueError) as error:
+            problems.append(f"{name}: {error}")
         if "model.mlir" not in program["files"]:
             problems.append(f"{name}: model.mlir has no file record")
         for file, record in program["files"].items():

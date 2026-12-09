@@ -50,3 +50,27 @@ softmax-axis shift (`dynamic.smooth`), GPTQ weight rounding and active `recovery
 release workloads are deployed with (Merlin `examples/gemmini/protocol/recipes/`). With the
 workloads' pinned checkpoints, inputs and calibration data they reproduce the int8
 programs of Merlin's previous full-model pipeline exactly.
+
+## Authored numerical contracts
+
+An operation whose encoding or accumulation has no matching affine recipe can
+use `m2m.quantize.authored.AuthoredQuantizer`. The caller binds an exact ATen
+overload, an operand-admission check, and a callable or PyTorch module that
+implements the selected contract. The callable must support FakeTensor with
+the same output shape and device as the original operation. A different output
+dtype must be declared explicitly.
+
+```python
+from m2m.quantize.authored import AuthoredQuantizer, AuthoredRule, rewrite
+
+rule = AuthoredRule(torch.ops.aten.matmul.default, target_product, admits, "product")
+deployed, sites = rewrite(torch.export.export(model, example_inputs), AuthoredQuantizer([rule]))
+exported = torch.export.export(deployed, example_inputs)
+```
+
+The report records replacements and refusals with their source FX signatures.
+This path uses TorchAO's quantizer and annotation interfaces for site selection.
+The bound implementation owns materialization and any calibration state. It
+does not run through TorchAO's generic observer insertion or affine Q/DQ
+conversion. Capture the export with `as_authored` so model2MLIR imports the
+arithmetic the caller supplied.

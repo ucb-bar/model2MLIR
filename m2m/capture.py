@@ -17,7 +17,7 @@ import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 import torch
@@ -28,8 +28,16 @@ if TYPE_CHECKING:
 
 from m2m import __version__
 from m2m.api import _convert_exported_program, convert
-from m2m.bundle import _tensor_entry, portable_tensor, to_numpy, validate_bundle, write_manifest, write_program
-from m2m.export import copy_exported_program, is_exported_program
+from m2m.bundle import (
+    _tensor_entry,
+    portable_tensor,
+    sha256,
+    to_numpy,
+    validate_bundle,
+    write_manifest,
+    write_program,
+)
+from m2m.export import copy_exported_program, export_module, is_exported_program
 from m2m.inspect import census
 from m2m.workload import Workload, load_workload
 
@@ -431,7 +439,39 @@ def _conversion_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.n
     return _outputs(outputs), recorded, refinement
 
 
-def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray] | None]:
+def _record_marked_conversions(module, inputs):
+    """Replay existing conversion marks in a saved deployed export."""
+    found = {}
+    for node in module.graph.nodes:
+        metadata = node.meta.get("custom", {})
+        if (index := metadata.get("m2m_int8_conversion")) is None:
+            continue
+        if type(index) is not int or index < 0 or index in found:
+            raise CaptureError("saved conversion marks must be unique nonnegative integers")
+        found[index] = float(metadata.get("m2m_int8_refinement", 1.0))
+    if not found:
+        return None, []
+    if set(found) != set(range(len(found))):
+        raise CaptureError("saved conversion marks must be numbered consecutively from zero")
+    recorded = [None] * len(found)
+
+    class Recorder(torch.fx.Interpreter):
+        def run_node(self, node):
+            value = super().run_node(node)
+            if (index := node.meta.get("custom", {}).get("m2m_int8_conversion")) is not None:
+                if not isinstance(value, torch.Tensor) or value.dtype != torch.int8:
+                    raise CaptureError(f"saved conversion {index} did not produce an int8 tensor")
+                recorded[index] = to_numpy(value)
+            return value
+
+    Recorder(module).run(*inputs)
+    return recorded, [found[index] for index in range(len(found))]
+
+
+def quantize_program(
+    program: Any, recipe: Any, *, source: Any = None, record_pt2e: Callable[[str], None] | None = None,
+) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray] | None]:
+    """Run PT2E, integerize, and record CPU results and rounding boundaries before import."""
     from m2m.quantize.integer_reference import run_pt2e_integer_reference
     from m2m.quantize.integerize import integerize_pt2e
     from m2m.quantize.pt2e import drop_unused_graph_state, quantize
@@ -439,7 +479,10 @@ def _quantize(program: Any, recipe: Any) -> tuple[Any, dict[str, Any], list[np.n
     calibration = None
     if program.calibration is not None:
         calibration = list(itertools.islice(program.calibration(), recipe.calibration_count))
-    quantized, stats = quantize(program.module, program.inputs, recipe, calibration=calibration)
+    quantized, stats = quantize(
+        program.module, program.inputs, recipe,
+        calibration=calibration, source=source, record_pt2e=record_pt2e,
+    )
     float_only = {**stats, "integerized": 0, "integer_contractions": 0}
     if quantized is None:
         return None, float_only, [], None
@@ -501,8 +544,9 @@ def _check_cpu_capability(workload: Workload) -> str:
 def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
             recipe: str | Path | dict | None = None, seed: int | None = None,
             overrides: list[str] = (), allow_opaque: bool = False, conv_lowering: str | None = None,
-            decompositions: dict | None = None, dialects: tuple[Dialect, ...] = ()) -> Path:
-    """Capture a workload, optionally using the same source-operator rules as ``convert``."""
+            decompositions: dict | None = None, dialects: tuple[Dialect, ...] = (),
+            keep_exports: bool = False, emit_fx: bool = False) -> Path:
+    """Capture a workload. Optionally retain the exact export and the FX stages used in this capture."""
     if format not in FORMATS:
         raise CaptureError(f"format must be one of {FORMATS}")
     if not isinstance(workload, Workload):
@@ -564,31 +608,72 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
             float_outputs = _outputs(executable(*replay_inputs))
         record, golden, reference, conversion_goldens = None, float_outputs, None, None
         framework_sites = None
+        aten_bindings = None
+        fx: dict[str, str] | None = {} if emit_fx else None
+        if is_exported_program(module):
+            with torch.no_grad():
+                conversion_goldens, refinement = _record_marked_conversions(executable, replay_inputs)
+            if conversion_goldens is not None:
+                if format != "as_authored":
+                    raise CaptureError("a saved deployed export with conversion marks requires as_authored capture")
+                record = {"int8_conversions": len(conversion_goldens), "int8_conversion_refinement": refinement}
         if loaded_recipe is not None:
-            from m2m.coverage import original_sites
-            from m2m.export import export_module
+            from m2m.coverage import framework_bindings, seed_lineage
+
             original = export_module(module, program.inputs)
-            framework_sites = list(original_sites(original).values())
+            framework_sites = seed_lineage(original)
+            record_pt2e = None
+            if fx is not None:
+                fx["pytorch.fx.py"] = original.graph_module.code
+
+                def record_pt2e(code: str) -> None:
+                    fx["torchao.fx.py"] = code
+
+            quantized, record, quantized_golden, conversion_goldens = quantize_program(
+                program, loaded_recipe, source=original, record_pt2e=record_pt2e,
+            )
             del original
-            quantized, record, quantized_golden, conversion_goldens = _quantize(program, loaded_recipe)
             if quantized is not None:
                 module, golden, reference = quantized, quantized_golden, float_outputs
                 record["agreement"] = _agreement(golden, float_outputs)
         quantized_at = time.perf_counter()
+        saved_source = None
+        if keep_exports or reference is not None or fx is not None:
+            saved_source = module if is_exported_program(module) else export_module(module, program.inputs)
+        if fx is not None:
+            deployed_code = saved_source.graph_module.code
+            fx.setdefault("pytorch.fx.py", deployed_code)
+            if reference is not None:
+                fx["deployed.fx.py"] = deployed_code
         if result is None:
-            result = convert(module, program.inputs, conv_lowering=conv_lowering, decompositions=decompositions)
+            result = convert(module if saved_source is None else saved_source, program.inputs,
+                             conv_lowering=conv_lowering, decompositions=decompositions)
             _check_opaque_calls(program.name, result.opaque_calls, allow_opaque)
+        if reference is not None:
+            aten_bindings = framework_bindings(saved_source, framework_sites, result.original_aten_sites)
+        elif framework_sites is not None:
+            # The float path imported the original graph without TorchAO changes.
+            framework_sites = None
         converted_at = time.perf_counter()
         program_census = census(result.module)
-        if record is not None and record["integer_contractions"] != program_census["integer_contractions"]:
+        if format == "int8" and record is not None and record["integer_contractions"] != program_census["integer_contractions"]:
             raise CaptureError(f"{program.name}: {record['integer_contractions']} integer contractions emitted, "
                                f"{program_census['integer_contractions']} in the MLIR")
         if conversion_goldens is not None and len(conversion_goldens) != program_census["int8_conversions"]:
             raise CaptureError(f"{program.name}: {len(conversion_goldens)} int8 conversions recorded, "
                                f"{program_census['int8_conversions']} marked in the MLIR")
-        entry = write_program(staging / "programs" / program.name, mlir_text=result.mlir_text,
+        directory = staging / "programs" / program.name
+        entry = write_program(directory, mlir_text=result.mlir_text,
                               arguments=result.arguments, outputs=golden, reference_fp32=reference,
                               int8_conversion_goldens=conversion_goldens)
+        if keep_exports and saved_source is not None:
+            source_path = directory / "source.pt2"
+            torch.export.save(saved_source, source_path)
+            entry["files"][source_path.name] = {"sha256": sha256(source_path), "bytes": source_path.stat().st_size}
+        for filename, code in (fx or {}).items():
+            path = directory / filename
+            path.write_text(code, encoding="utf-8")
+            entry["files"][filename] = {"sha256": sha256(path), "bytes": path.stat().st_size}
         float_goldens[program.name] = float_outputs
         timing[program.name] = {"reference_and_quantize_s": round(quantized_at - clock - convert_s, 3),
                                 "convert_s": round(converted_at - quantized_at + convert_s, 3),
@@ -596,6 +681,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         programs.append({"name": program.name, "dir": f"programs/{program.name}", **entry,
                          "aten_ops": result.aten_ops, "original_aten_sites": result.original_aten_sites if framework_sites is None else framework_sites,
                          "deployed_aten_sites": result.original_aten_sites,
+                         **({"framework_aten_bindings": aten_bindings} if aten_bindings is not None else {}),
                          "census": {k: v for k, v in program_census.items()
                                     if k in ("ops", "integer_contractions", "float_contractions",
                                              "quantize_ops", "int8_conversions", "opaque_calls")},
@@ -652,4 +738,4 @@ def _toml(config: dict[str, Any]) -> str:
     return text
 
 
-__all__ = ["CaptureError", "FORMATS", "capture"]
+__all__ = ["CaptureError", "FORMATS", "capture", "quantize_program"]

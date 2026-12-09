@@ -13,6 +13,7 @@ from m2m.capture import CaptureError, capture
 from m2m.cli import main
 from m2m.inspect import inspect_bundle
 from m2m.ir.text import parse_module
+from m2m.quantize import DEFAULT_RECIPE
 from m2m.workload import load_workload
 
 TINY = Path(__file__).parent / "fixtures" / "workloads" / "tiny_mix"
@@ -63,11 +64,60 @@ def test_int8_bundle_has_integer_contractions_and_exact_reference(bundles):
     assert not [arg for arg in function.body.block.args if not list(arg.uses)]  # no dead state arguments
 
 
+def test_framework_calls_survive_torchao_and_integerization(bundles):
+    (program,) = validate_bundle(bundles["int8"])["programs"]
+    framework = {row["site"]: row["overload"] for row in program["original_aten_sites"]}
+    deployed = {row["site"]: row["overload"] for row in program["deployed_aten_sites"]}
+    bindings = program["framework_aten_bindings"]
+    products = [source for site, source in bindings.items() if deployed[site] == "aten._int_mm.default"]
+    assert len(products) == program["census"]["integer_contractions"]
+    for origins in products:
+        assert any(framework[origin].startswith(("aten.conv2d.", "aten.linear.")) for origin in origins)
+    assert any("aten.batch_norm.default" in {framework[origin] for origin in origins} for origins in products)
+
+
 def test_capture_is_deterministic(bundles, tmp_path):
     again = capture(TINY, format="int8", out=tmp_path / "again")
     first = json.loads((bundles["int8"] / "bundle.json").read_text())["programs"][0]["files"]
     second = json.loads((again / "bundle.json").read_text())["programs"][0]["files"]
     assert first == second
+
+
+def test_retained_export_replays_the_deployed_graph(tmp_path):
+    import torch
+    from m2m.api import convert
+    from m2m.bundle import sha256
+
+    pytest.importorskip("torchao")
+    bundle = capture(TINY, format="int8", out=tmp_path / "kept", keep_exports=True)
+    manifest = validate_bundle(bundle)
+    (row,) = manifest["programs"]
+    directory = bundle / row["dir"]
+    path = directory / "source.pt2"
+    assert row["files"][path.name]["sha256"] == sha256(path)
+    with np.load(directory / "inputs.npz") as inputs:
+        args = tuple(torch.from_numpy(inputs[arg["key"]]) for arg in row["arguments"] if arg["kind"] == "input")
+    result = convert(torch.export.load(path), args)
+    assert result.mlir_text == (directory / "model.mlir").read_text()
+    assert result.fx_values and result.fx_operations
+    workload = tmp_path / "replay"
+    workload.mkdir()
+    (workload / "workload.toml").write_text(
+        'schema = "m2m.workload"\nname = "replay"\nentry = "model:build"\n')
+    (workload / "model.py").write_text(
+        "import numpy as np\nimport torch\nfrom m2m.workload import Program\n"
+        "def build(params, *, seed):\n"
+        f"    with np.load({str(directory / 'inputs.npz')!r}) as inputs:\n"
+        "        args = tuple(torch.from_numpy(inputs[key]) for key in inputs.files)\n"
+        f"    return [Program('forward', torch.export.load({str(path)!r}), args)]\n")
+    replayed = capture(workload, format="as_authored", out=tmp_path / "recaptured")
+    (new,) = validate_bundle(replayed)["programs"]
+    assert new["quantization"]["int8_conversions"] == row["quantization"]["int8_conversions"]
+    with (np.load(directory / "int8_conversions.npz") as expected,
+          np.load(replayed / new["dir"] / "int8_conversions.npz") as actual):
+        assert actual.files == expected.files
+        for key in actual.files:
+            np.testing.assert_array_equal(actual[key], expected[key], strict=True)
 
 
 def test_tampered_bundle_is_refused(bundles, tmp_path):
@@ -110,11 +160,48 @@ def test_generic_text_parses_back(bundles):
 
 def test_cli_capture_and_inspect(tmp_path, capsys):
     assert main(["capture", str(TINY), "--format", "fp32", "--out", str(tmp_path / "b"),
-                 "--set", "channels=4", "--inspect"]) == 0
+                 "--set", "channels=4", "--emit-fx", "--inspect"]) == 0
     printed = capsys.readouterr().out.split()
     assert printed[-1].endswith("REPORT.md")
-    manifest = json.loads((tmp_path / "b" / "bundle.json").read_text())
+    manifest = validate_bundle(tmp_path / "b")
     assert manifest["workload"]["params"]["channels"] == 4
+    (program,) = manifest["programs"]
+    assert {name for name in program["files"] if name.endswith(".fx.py")} == {"pytorch.fx.py"}
+
+
+def test_cli_recipe_and_exact_fx_stages(tmp_path, capsys, bundles):
+    assert main(["recipe"]) == 0
+    recipe = tmp_path / "recipe.json"
+    recipe.write_text(capsys.readouterr().out)
+    output = tmp_path / "capture"
+    assert main(["capture", str(TINY), "--format", "int8", "--recipe", str(recipe),
+                 "--emit-fx", "--keep-exports", "--out", str(output)]) == 0
+    (program,) = validate_bundle(output)["programs"]
+    directory = output / program["dir"]
+    assert {"pytorch.fx.py", "torchao.fx.py", "deployed.fx.py", "source.pt2"} <= program["files"].keys()
+    assert "aten.conv2d" in (directory / "pytorch.fx.py").read_text()
+    assert "quantized_decomposed" in (directory / "torchao.fx.py").read_text()
+    assert "aten._int_mm" in (directory / "deployed.fx.py").read_text()
+    (reference,) = validate_bundle(bundles["int8"])["programs"]
+    assert all(program["files"][name] == pin for name, pin in reference["files"].items())
+    (directory / "torchao.fx.py").write_text("changed")
+    with pytest.raises(BundleError, match=r"torchao\.fx\.py sha256"):
+        validate_bundle(output)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ([], "recipe must be a JSON object"),
+        ({**DEFAULT_RECIPE, "families": 1}, "families:"),
+        ({**DEFAULT_RECIPE, "framework_capture_policy": "bad"}, "framework_capture_policy:"),
+    ],
+)
+def test_cli_reports_invalid_recipe(tmp_path, capsys, body, message):
+    bad = tmp_path / "recipe.json"
+    bad.write_text(json.dumps(body))
+    assert main(["recipe", str(bad)]) == 1
+    assert message in capsys.readouterr().err
 
 
 SESSION = Path(__file__).parent / "fixtures" / "workloads" / "tiny_session"

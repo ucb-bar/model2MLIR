@@ -53,18 +53,22 @@ def check(block: Mapping[str, Any]) -> dict[str, Any]:
         raise EpilogueError("the epilogue scale states a half_even rounding of physical per-command scales")
     requant = block.get("requant")
     if requant is not None:
+        if not isinstance(requant, Mapping):
+            raise EpilogueError("the epilogue requant must be an object")
         clamp = requant.get("clamp")
         if (requant.get("rounding") not in ROUNDINGS or not isinstance(clamp, list) or len(clamp) != 2
                 or not all(type(v) is int for v in clamp) or clamp[0] >= clamp[1]):
             raise EpilogueError("the epilogue requant states a half_even rounding and an integer clamp [low, high]")
     activation = block.get("activation")
     if activation is not None and (
-            activation.get("function") != "relu" or activation.get("domain") not in ("accumulator", "scaled")):
+            not isinstance(activation, Mapping) or activation.get("function") != "relu"
+            or activation.get("domain") not in ("accumulator", "scaled")):
         raise EpilogueError("the epilogue activation is a relu in the accumulator or the scaled domain")
-    if (block.get("bias") or {}).get("mode") != "accumulator_preload":
+    bias = block.get("bias")
+    if not isinstance(bias, Mapping) or bias.get("mode") != "accumulator_preload":
         raise EpilogueError("the epilogue bias mode is accumulator_preload")
-    exits = block.get("exits") or {}
-    if set(exits) != {REQUANT, ACCUMULATOR} or not any(exits.values()):
+    exits = block.get("exits")
+    if not isinstance(exits, Mapping) or set(exits) != {REQUANT, ACCUMULATOR} or not any(exits.values()):
         raise EpilogueError("the epilogue states both exits and at least one is open")
     if exits[REQUANT] and requant is None:
         raise EpilogueError("a requantizing exit needs the requant stage")
@@ -300,6 +304,9 @@ class Epilogue:
             for key in ("nn_module_stack", "source_fn_stack", "stack_trace"):
                 if key in source.meta:
                     created.meta[key] = source.meta[key]
+            lineage = (node.meta.get("custom") or {}).get("m2m_lineage")
+            if lineage:
+                created.meta["custom"] = {"m2m_lineage": list(lineage)}
             return created
 
         def constant(name: str, tensor: Any) -> Any:

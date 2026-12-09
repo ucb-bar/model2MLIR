@@ -50,6 +50,11 @@ class ConversionResult:
     opaque_calls: dict[str, int]
     diagnostics: list[str] = field(default_factory=list)
     original_aten_sites: list[dict] = field(default_factory=list)
+    # Imported tensor values keyed by the prepared FX node name. Aliases may
+    # share one SSA value, and intermediate ops within an ATen lowering need not
+    # have a corresponding FX value.
+    fx_values: dict[str, Any] = field(default_factory=dict, repr=False)
+    fx_operations: dict[Any, str] = field(default_factory=dict, repr=False)
 
 
 def _arguments(exported: Any, example_inputs: tuple[Any, ...]) -> list[Argument]:
@@ -236,6 +241,8 @@ def _convert_exported_program(
         original_aten_sites=provenance,
         opaque_calls=opaque_calls(module),
         diagnostics=[d.message for d in importer.diagnostics if d.level == "warning"],
+        fx_values=importer.values,
+        fx_operations=importer.operations,
     )
 
 

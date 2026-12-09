@@ -19,7 +19,7 @@ contraction as the output path computes it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 import torch
@@ -65,6 +65,19 @@ def _has_floating_recipe_work(exported: Any, recipe: Recipe) -> bool:
     return any(node.op == "call_function" and node.target in targets
                and isinstance(value := node.meta.get("val"), torch.Tensor) and value.is_floating_point()
                for node in exported.graph.nodes)
+
+
+def _batch_norm_consumers(graph):
+    """Collect live convolution-to-normalization edges before PT2E folds weights."""
+    aten = torch.ops.aten
+    norms = {aten.batch_norm.default, aten._native_batch_norm_legit_no_training.default}
+    convolution_packets = {aten.conv1d, aten.conv2d, aten.conv3d, aten.convolution}
+    for node in graph.nodes:
+        if node.op == "call_function" and node.target in norms and node.users:
+            producer = node.args[0]
+            if (isinstance(producer, torch.fx.Node)
+                    and getattr(producer.target, "overloadpacket", None) in convolution_packets):
+                yield producer, node
 
 
 def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]) -> Any:
@@ -295,22 +308,25 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
 
 
 def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Recipe, *,
-             calibration: Iterable[Any] | None = None) -> tuple[Any | None, dict[str, Any]]:
+             calibration: Iterable[Any] | None = None, source: Any = None,
+             record_pt2e: Callable[[str], None] | None = None) -> tuple[Any | None, dict[str, Any]]:
     """Calibrate and convert ``model`` per ``recipe``; return the converted graph and stats.
 
     ``calibration`` is the program's calibration corpus; without one the example inputs are
     the only sample. At most ``recipe.calibration_count`` samples are observed. Returns
     ``(None, stats)`` when the recipe covers no floating operation of the program.
+    ``record_pt2e`` receives the converted FX text before recipe-specific rewrites.
     """
     from torchao.quantization.pt2e import allow_exported_model_train_eval
     from torchao.quantization.pt2e.quantize_pt2e import convert_pt2e, prepare_pt2e
 
+    from m2m.coverage import carry_lineage
     from m2m.quantize import attention
     from m2m.quantize.padding import normalize_conv2d_padding
     from m2m.quantize.placement import plan_layers
 
     model.eval()
-    exported = torch.export.export(model, tuple(example_inputs)).module()
+    exported = source.module() if source is not None else torch.export.export(model, tuple(example_inputs)).module()
     padding = normalize_conv2d_padding(exported)
     spelled = spell_attention(exported) if ACTIVATION_CONTRACTION in recipe.families else []
     tensors = [t for t in example_inputs if isinstance(t, torch.Tensor)]
@@ -328,11 +344,18 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
         if failing := attention.below_bar(sites, recipe.site_agreement):
             raise RecipeError(f"{len(failing)} activation contraction(s) miss the recipe's site agreement bar, "
                               f"first {failing[0]['node']}: {failing[0]['verification']}")
+    normalization_edges = list(_batch_norm_consumers(exported.graph)) if source is not None else []
     prepared = prepare_pt2e(exported, quantizer)
+    live = set(prepared.graph.nodes)
+    for conv, norm in normalization_edges:
+        if conv in live and norm not in live:
+            carry_lineage(conv, norm)
     with torch.no_grad(), RepeatedObservationSkip(prepared), attention.exact_integer_mm():
         for sample in samples:
             prepared(*_as_input_tuple(sample))
     converted = convert_pt2e(prepared, use_reference_representation=False, fold_quantize=True)
+    if record_pt2e is not None:
+        record_pt2e(converted.code)
     epilogue = quantizer.epilogue
     island = epilogue.finish(converted, recipe.body.get("float_island")) if epilogue is not None else None
     bias = bias_onto_accumulator_grid(converted) \

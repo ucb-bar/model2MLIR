@@ -1,0 +1,153 @@
+"""Apply explicit numerical contracts that TorchAO's affine quantizer cannot express."""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+
+import torch
+from torch._library.custom_ops import CustomOpDef
+from torch._subclasses.fake_tensor import FakeTensor
+from torch.fx import GraphModule, Node, map_arg
+from torchao.quantization.pt2e.quantizer import QuantizationAnnotation, Quantizer
+
+from m2m.coverage import seed_lineage, signature
+from m2m.export import copy_exported_program
+
+
+@dataclass(frozen=True)
+class AuthoredRule:
+    """Bind an exact ATen overload to an authored, exportable tensor operation.
+
+    `check` returns a refusal reason or `None` after checking operand metadata
+    against the bound contract. A replacement takes the original operation's
+    arguments and must preserve its output shape. Specify `result_dtype` to
+    declare an intentional output dtype change.
+    """
+
+    operator: torch._ops.OpOverload
+    replacement: Callable[..., torch.Tensor]
+    check: Callable[[Node], str | None]
+    name: str
+    result_dtype: torch.dtype | None = None
+
+
+class AuthoredQuantizer(Quantizer):
+    """Use TorchAO annotation to select sites for a custom FX rewrite.
+
+    No affine observer specs are attached. The target operation owns encoding,
+    accumulation and readout, including any calibrated parameters it closes over.
+    """
+
+    def __init__(self, rules: Iterable[AuthoredRule]):
+        self._rules = {}
+        for rule in rules:
+            if not isinstance(rule.operator, torch._ops.OpOverload):
+                raise ValueError(f"{rule.operator}: specify an exact ATen overload")
+            if rule.operator.namespace != "aten" or rule.operator._schema.is_mutable:
+                raise ValueError(f"{rule.operator}: authored rules require a functional ATen overload")
+            if rule.operator in self._rules:
+                raise ValueError(f"multiple authored rules for {rule.operator}")
+            self._rules[rule.operator] = rule
+
+    def annotate(self, model: GraphModule) -> GraphModule:
+        for node in model.graph.nodes:
+            if node.op != "call_function" or node.target not in self._rules:
+                continue
+            rule = self._rules[node.target]
+            reason = self._refusal(node, rule)
+            if reason is None:
+                node.meta["quantization_annotation"] = QuantizationAnnotation(_annotated=True)
+            node.meta["m2m_authored_annotation"] = {
+                "site": node.name,
+                "overload": str(node.target),
+                "rule": rule.name,
+                "status": "admitted" if reason is None else "refused",
+                "reason": reason,
+                "args": signature(node.args),
+                "kwargs": signature(node.kwargs),
+                "source_result": signature(node.meta.get("val")),
+            }
+        return model
+
+    @staticmethod
+    def _refusal(node: Node, rule: AuthoredRule) -> str | None:
+        if not isinstance(node.meta.get("val"), FakeTensor):
+            return "the source must have one tensor result with export metadata"
+        if node.meta.get("quantization_annotation") is not None:
+            return "the site already has a TorchAO annotation"
+        return rule.check(node)
+
+    def validate(self, model: GraphModule) -> None:
+        for node in model.graph.nodes:
+            report = node.meta.get("m2m_authored_annotation")
+            if report is None or report["status"] != "admitted":
+                continue
+            annotation = node.meta["quantization_annotation"]
+            if not annotation._annotated or annotation.input_qspec_map or annotation.output_qspec:
+                raise ValueError(f"{node.name}: authored replacement conflicts with affine annotation")
+
+    def _materialize(self, model: GraphModule) -> list[dict]:
+        sites = []
+        for node in list(model.graph.nodes):
+            if (report := node.meta.get("m2m_authored_annotation")) is None:
+                continue
+            sites.append(report)
+            if report["status"] == "refused":
+                continue
+            rule = self._rules[node.target]
+            operation = rule.replacement
+            if isinstance(operation, CustomOpDef):
+                # FX stores the registered dispatcher overload as its callable.
+                operation = operation._opoverload
+            source_value = node.meta["val"]
+            if (reason := rule.check(node)) is not None:
+                raise ValueError(f"{node.name}: {rule.name} does not accept the rewritten operands: {reason}")
+
+            args = map_arg(node.args, lambda operand: operand.meta["val"])
+            kwargs = map_arg(node.kwargs, lambda operand: operand.meta["val"])
+            with source_value.fake_mode, torch.no_grad():
+                actual = operation(*args, **kwargs)
+            dtype = rule.result_dtype or source_value.dtype
+            if (not isinstance(actual, FakeTensor) or actual.fake_mode is not source_value.fake_mode
+                    or actual.shape != source_value.shape or actual.dtype != dtype
+                    or actual.device != source_value.device):
+                raise ValueError(
+                    f"{node.name}: {rule.name} must return {dtype}{list(source_value.shape)} "
+                    f"on {source_value.device}, got {signature(actual)}"
+                )
+            with model.graph.inserting_before(node):
+                if isinstance(operation, torch.nn.Module):
+                    target = f"_m2m_authored_{node.name}"
+                    if hasattr(model, target):
+                        raise ValueError(f"{node.name}: the replacement module name {target} is already in use")
+                    model.add_module(target, operation)
+                    replacement = model.graph.call_module(target, node.args, node.kwargs)
+                else:
+                    replacement = model.graph.call_function(operation, node.args, node.kwargs)
+            replacement.meta.update(node.meta, val=actual)
+            report["status"] = "replaced"
+            report["replacement"] = replacement.name
+            report["result"] = signature(actual)
+            node.replace_all_uses_with(replacement)
+            model.graph.erase_node(node)
+        return sites
+
+
+def rewrite(
+    source: torch.export.ExportedProgram, quantizer: AuthoredQuantizer
+) -> tuple[GraphModule, list[dict]]:
+    """Return the authored model and disposition of every candidate overload.
+
+    Export the returned module and capture it as `as_authored` to persist
+    its CPU execution and MLIR. A refusal is visible in the returned report.
+    """
+    graph = copy_exported_program(source)
+    seed_lineage(graph)
+    model = quantizer.annotate(graph.module())
+    quantizer.validate(model)
+    sites = quantizer._materialize(model)
+    if not any(site["status"] == "replaced" for site in sites):
+        reasons = [site["reason"] for site in sites]
+        raise ValueError(f"no candidate matched an authored quantization rule: {reasons or 'no matching ATen overload'}")
+    model.graph.lint()
+    model.recompile()
+    return model, sites
