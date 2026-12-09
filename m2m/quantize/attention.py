@@ -255,7 +255,8 @@ def _refined(node: Any, refinement: float) -> Any:
     A one-ulp upstream difference moves a plane on a grid ``refinement`` times finer by
     that many times more codes; a consumer judging rounding ties scales its tolerance by it.
     """
-    node.meta.setdefault("custom", {})["m2m_int8_refinement"] = float(refinement)
+    # Copy before tagging: nodes derived by TorchAO or the emitter can share one ``custom`` dict.
+    node.meta["custom"] = {**(node.meta.get("custom") or {}), "m2m_int8_refinement": float(refinement)}
     return node
 
 
