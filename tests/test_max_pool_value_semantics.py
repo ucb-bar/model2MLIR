@@ -57,17 +57,17 @@ class _PoolIndicesOnly(torch.nn.Module):
 def test_pool_values_only_tuple_consumer_is_supported():
     inp = torch.zeros((1, 1, 2, 2), dtype=torch.float32)
     for model in (_PoolValuesFromTuple(), _PoolWithDeadIndices()):
-        conversion = m2m.convert(model, (inp,), backend="fx_importer", level="linalg-on-tensors")
-        assert conversion.ok, conversion.diagnostics
+        conversion = m2m.convert(model, (inp,))
         assert "linalg.generic" in conversion.mlir_text
 
 
 def test_live_pool_indices_refuse_instead_of_dropping_output():
     inp = torch.zeros((1, 1, 2, 2), dtype=torch.float32)
     for model in (_PoolValuesAndIndices(), _PoolWithConsumedIndices(), _PoolIndicesOnly()):
-        conversion = m2m.convert(model, (inp,), backend="fx_importer", level="linalg-on-tensors")
-        assert not conversion.ok
-        assert any("live max_pool2d indices" in message for message in conversion.diagnostics)
+        # Live indices are refused, either directly or at the integer cast that consumes them.
+        with pytest.raises((m2m.ConversionError, ValueError),
+                           match="live max_pool2d indices|actual FX integer source dtype"):
+            m2m.convert(model, (inp,))
 
 
 def _descriptor(array):
@@ -99,8 +99,7 @@ def _native_pool(tmp_path: Path, *, optimization="-O2", model=None, input_shape=
         pytest.skip("native pool test requires mlir-opt beside mlir-translate")
 
     example = torch.zeros(input_shape, dtype=torch.float32)
-    conversion = m2m.convert(model or _Pool(), (example,), backend="fx_importer", level="linalg-on-tensors")
-    assert conversion.ok, conversion.diagnostics
+    conversion = m2m.convert(model or _Pool(), (example,))
     assert "func.call" not in conversion.mlir_text
     function = conversion.module.body.block.first_op
     function.attributes["llvm.emit_c_interface"] = UnitAttr()

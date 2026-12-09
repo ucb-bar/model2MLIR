@@ -89,12 +89,10 @@ def test_frontend_capture_retains_arange_origin_when_literal_folded():
         def forward(self, x):
             return torch.arange(-0.3, x.shape[0] - 0.3, 0.2, dtype=torch.float32, device=x.device)
 
-    result = m2m.convert(Range().eval(), (torch.zeros(4),), backend="fx_importer", capture_trace=True)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(Range().eval(), (torch.zeros(4),))
     assert 'prov.source_evaluation = "torch.arange:cpu:f32"' in result.mlir_text
     assert f'prov.source_cpu_capability = "{torch.backends.cpu.get_cpu_capability()}"' in result.mlir_text
     assert "prov.source_num_threads" in result.mlir_text
     assert "prov.source_num_interop_threads" in result.mlir_text
     assert 'prov.aten = "aten.arange.start_step"' in result.mlir_text
     assert "linalg.index" not in result.mlir_text
-    assert result.capture_trace["status"] == "complete"

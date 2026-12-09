@@ -20,7 +20,7 @@ import pytest
 import torch
 from torch import nn
 
-from m2m.coverage import validate_op
+from tests.helpers import validate_op
 
 
 def _sigmoid(v):

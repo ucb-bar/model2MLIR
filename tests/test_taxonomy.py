@@ -1,26 +1,24 @@
-"""Scalability governance: the matchable op vocabulary stays small, fixed, and complete.
+"""The ``prov.family`` vocabulary stays small, fixed and complete.
 
-These guard the invariant that downstream passes match a bounded set of families/op-kinds
-rather than inspecting bespoke linalg.generic bodies -- and that no op escapes tagging.
+Downstream consumers match a bounded set of families rather than inspecting bespoke
+``linalg.generic`` bodies, so every compute op must carry a family from the fixed set.
 """
 
 from __future__ import annotations
+
+from collections import Counter
 
 import torch
 import torch.nn as nn
 
 import m2m
-from m2m.coverage import (
-    CANONICAL_FAMILIES,
-    family_histogram,
-    op_vocabulary,
-    untagged_compute_ops,
-)
+from m2m.ir.import_fx import _FAMILY_OF, _OP_TYPE_TAXONOMY
+
+VOCABULARY = set(_FAMILY_OF.values()) | {family for _, family in _OP_TYPE_TAXONOMY.values()}
 
 
 class _Net(nn.Module):
-    """Exercises many families: matmul/linear (contraction), softmax + layer_norm
-    (normalization), relu/add/mul (elementwise), mean (reduce), transpose, etc."""
+    """Contraction, normalization, elementwise, reduce and layout families in one block."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -38,30 +36,21 @@ class _Net(nn.Module):
         return torch.relu(out) + x.mean(-1, keepdim=True)
 
 
-def _capture():
-    return m2m.convert(_Net().eval(), (torch.randn(2, 8, 32),), backend="fx_importer")
+def _families() -> tuple[Counter, int]:
+    module = m2m.convert(_Net().eval(), (torch.randn(2, 8, 32),)).module
+    generics = [op for op in module.walk() if op.name == "linalg.generic"]
+    untagged = sum("prov.family" not in op.attributes for op in generics)
+    families = Counter(op.attributes["prov.family"].data for op in module.walk()
+                       if "prov.family" in op.attributes)
+    return families, untagged
 
 
 def test_no_untagged_generics():
-    """Every linalg.generic carries an prov.family tag (named ops are matchable by type)."""
-    r = _capture()
-    assert r.ok
-    assert untagged_compute_ops(r.mlir_text) == 0
+    _, untagged = _families()
+    assert untagged == 0
 
 
 def test_families_within_canonical_vocabulary():
-    """The whole network collapses into the small, fixed coarse vocabulary -- no
-    proliferation of bespoke families."""
-    r = _capture()
-    fams = set(family_histogram(r.mlir_text))
-    extra = fams - CANONICAL_FAMILIES
-    assert not extra, f"non-canonical families introduced: {extra}"
-
-
-def test_vocabulary_is_small():
-    """A whole transformer block matches a handful of families, not one-per-op."""
-    r = _capture()
-    vocab = op_vocabulary(r.mlir_text)
-    assert len(vocab) <= len(CANONICAL_FAMILIES)
-    # contraction (matmul/linear) and normalization (softmax/layer_norm) must be present
-    assert "contraction" in vocab
+    families, _ = _families()
+    assert set(families) <= VOCABULARY, set(families) - VOCABULARY
+    assert {"contraction", "normalization"} <= set(families)

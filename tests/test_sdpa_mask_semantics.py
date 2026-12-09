@@ -5,14 +5,14 @@ import subprocess
 
 import numpy as np
 import pytest
-import test_sdpa_options as sdpa_options
+import tests.test_sdpa_options as sdpa_options
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
 from m2m.ir.decompositions import decompose_scaled_dot_product_attention
-from m2m.ir.torchmlir_decomps import _sdpa
+from m2m.ir.export_decomps import _sdpa
 
 native_tools = sdpa_options.native_tools
 
@@ -127,7 +127,7 @@ def test_native_empty_and_finite_rows(tmp_path, native_tools, kind, path):
         import m2m
 
         converted = m2m.convert(
-            _ExportedMaskedAttention(), (q, k, v, mask), backend="fx_importer"
+            _ExportedMaskedAttention(), (q, k, v, mask)
         )
         assert "opaque_aten" not in converted.mlir_text
         from xdsl.context import Context

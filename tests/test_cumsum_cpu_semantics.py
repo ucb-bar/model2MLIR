@@ -58,8 +58,7 @@ def _native_cumsum(tmp_path: Path, array, *, dim, optimization="-O2", dtype=None
         pytest.skip("native cumsum test requires mlir-opt beside mlir-translate")
 
     example = example if example is not None else torch.from_numpy(array)
-    conversion = m2m.convert(_Cumsum(dim, dtype), (example,), backend="fx_importer", level="linalg-on-tensors")
-    assert conversion.ok, conversion.diagnostics
+    conversion = m2m.convert(_Cumsum(dim, dtype), (example,))
     assert "func.call" not in conversion.mlir_text
     function = conversion.module.body.block.first_op
     function.attributes["llvm.emit_c_interface"] = UnitAttr()
@@ -218,8 +217,7 @@ def test_cpu_cumsum_rejects_unrepresentable_source_indices(shape):
 
 
 def test_scalar_cpu_cumsum_remains_visible_opaque():
-    result = m2m.convert(_Cumsum(0), (torch.tensor(1.0),), backend="fx_importer", level="linalg-on-tensors")
-    assert result.ok, result.diagnostics
+    result = m2m.convert(_Cumsum(0), (torch.tensor(1.0),))
     assert "func.call" in result.mlir_text
     assert "scf.for" not in result.mlir_text
 

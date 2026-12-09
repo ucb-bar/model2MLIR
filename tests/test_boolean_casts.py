@@ -5,7 +5,7 @@ import math
 import m2m
 import pytest
 import torch
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 
 
 class Cast(torch.nn.Module):
@@ -53,7 +53,7 @@ def evaluate(block, value):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
 def test_boolean_to_float_exhaustive(dtype):
     value = torch.tensor([False, True])
-    result = m2m.convert(Cast(dtype), (value,), backend="fx_importer")
+    result = m2m.convert(Cast(dtype), (value,))
     result.module.verify()
     assert not opaque_report(result.mlir_text)
     generic = next(op for op in result.module.walk() if op.name == "linalg.generic")
@@ -70,7 +70,7 @@ def test_numeric_to_boolean_nonzero_not_truncation(dtype):
     if dtype.is_floating_point:
         values += [-0.0, 0.5, -0.5, float("inf"), float("-inf"), float("nan")]
     value = torch.tensor(values, dtype=dtype)
-    result = m2m.convert(Cast(torch.bool), (value,), backend="fx_importer")
+    result = m2m.convert(Cast(torch.bool), (value,))
     result.module.verify()
     assert not opaque_report(result.mlir_text)
     generic = next(op for op in result.module.walk() if op.name == "linalg.generic")

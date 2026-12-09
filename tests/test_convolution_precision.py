@@ -6,6 +6,7 @@ from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
 from m2m.ir.decompositions import decompose_convolution
+from tests.helpers import set_conv_lowering
 
 @pytest.mark.parametrize(
     "dtype,elem", [(torch.bfloat16, builtin.bf16), (torch.float16, builtin.f16)]
@@ -15,7 +16,7 @@ from m2m.ir.decompositions import decompose_convolution
 def test_half_convolution_f32_bias_then_single_round(
     monkeypatch, dtype, elem, bias, lowering
 ):
-    monkeypatch.setenv("M2M_CONV_LOWERING", lowering)
+    set_conv_lowering(monkeypatch, lowering)
     types = [
         builtin.TensorType(elem, [1, 3, 9, 9]),
         builtin.TensorType(elem, [7, 3, 3, 3]),

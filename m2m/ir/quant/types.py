@@ -1,4 +1,4 @@
-"""Type attributes for the ``compgen.quant`` dialect.
+"""Type attributes for the ``quant_ext`` dialect.
 
 These are ParametrizedAttribute types that mirror TorchAO's quantized
 tensor taxonomy one-for-one:

@@ -3,7 +3,7 @@
 import m2m
 import pytest
 import torch
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 from torch import nn
 
 
@@ -14,8 +14,7 @@ class _UnsupportedXor(nn.Module):
 
 def test_actual_fx_generic_func_call_is_counted_as_opaque():
     values = torch.tensor([-(2**63), -1, 0, 2**63 - 1], dtype=torch.int64)
-    result = m2m.convert(_UnsupportedXor().eval(), (values,), backend="fx_importer", capture_trace=True)
-    assert result.ok and result.capture_trace["status"] == "complete"
+    result = m2m.convert(_UnsupportedXor().eval(), (values,))
     assert '"func.call"' in result.mlir_text
     assert opaque_report(result.mlir_text) == {"aten_bitwise_xor_Scalar": 1}
 

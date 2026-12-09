@@ -4,7 +4,7 @@ import torch
 from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 from m2m.ir.decompositions import decompose_scaled_dot_product_attention
-from m2m.ir.torchmlir_decomps import _sdpa
+from m2m.ir.export_decomps import _sdpa
 
 @pytest.mark.parametrize('dtype,elem',[(torch.bfloat16,builtin.bf16),(torch.float16,builtin.f16)])
 @pytest.mark.parametrize('mask_kind',['none','bool','half'])

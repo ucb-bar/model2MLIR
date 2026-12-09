@@ -3,7 +3,7 @@
 import torch
 
 import m2m
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 
 
 class _Split(torch.nn.Module):
@@ -33,9 +33,7 @@ def test_boolean_logical_and_lowers_without_opaque_call():
     exported = torch.export.export(_LogicalAnd(), (left, right))
     assert any(str(node.target) == "aten.logical_and.default"
                for node in exported.graph.nodes if node.op == "call_function")
-    result = m2m.convert(_LogicalAnd(), (left, right), backend="fx_importer",
-                         level="linalg-on-tensors", decompose=False)
-    assert result.ok, result.diagnostics
+    result = m2m.convert(_LogicalAnd(), (left, right))
     assert not opaque_report(result.mlir_text), opaque_report(result.mlir_text)
     assert "arith.andi" in result.mlir_text
     result.module.verify()
@@ -60,19 +58,15 @@ def test_raw_export_identity_as_strided_has_no_opaque_call():
         str(node.target) for node in exported.graph.nodes if node.op == "call_function"
     }
     result = m2m.convert(
-        _IdentityAsStrided(), (example,), backend="fx_importer",
-        level="linalg-on-tensors", decompose=False,
+        _IdentityAsStrided(), (example,),
     )
-    assert result.ok, result.diagnostics
     assert not opaque_report(result.mlir_text), opaque_report(result.mlir_text)
 
 
 def test_nonidentity_as_strided_remains_opaque():
     result = m2m.convert(
-        _ReorderedAsStrided(), (torch.randn(2, 3),), backend="fx_importer",
-        level="linalg-on-tensors", decompose=False,
+        _ReorderedAsStrided(), (torch.randn(2, 3),),
     )
-    assert result.ok, result.diagnostics
     assert opaque_report(result.mlir_text) == {"aten_as_strided_default": 1}
 
 
@@ -90,8 +84,7 @@ def test_raw_export_structural_overloads_have_no_opaque_calls():
     for model, example, source_op, mlir_op in cases:
         exported = torch.export.export(model.eval(), (example,))
         assert source_op in {str(node.target) for node in exported.graph.nodes if node.op == "call_function"}
-        result = m2m.convert(model, (example,), backend="fx_importer", level="linalg-on-tensors", decompose=False)
-        assert result.ok, (source_op, result.diagnostics)
+        result = m2m.convert(model, (example,))
         assert not opaque_report(result.mlir_text), (source_op, opaque_report(result.mlir_text))
         assert mlir_op in result.mlir_text, source_op
         if source_op == "aten.split.Tensor":
@@ -100,10 +93,6 @@ def test_raw_export_structural_overloads_have_no_opaque_calls():
 
 
 def test_mixed_dtype_bucketize_preserves_operands_and_promotes_comparisons():
-    from torch_mlir import ir
-
-    from m2m.coverage import differential_op
-
     class Search(torch.nn.Module):
         def __init__(self, right):
             super().__init__()
@@ -116,12 +105,6 @@ def test_mixed_dtype_bucketize_preserves_operands_and_promotes_comparisons():
                   torch.tensor([-1.5, -1, 0.5, 1], dtype=torch.float32))
         for right in (False, True):
             model = Search(right)
-            result = m2m.convert(model, inputs, backend="fx_importer", capture_trace=True)
-            assert result.ok and not opaque_report(result.mlir_text)
+            result = m2m.convert(model, inputs)
+            assert not opaque_report(result.mlir_text)
             result.module.verify()
-            with ir.Context() as context:
-                context.allow_unregistered_dialects = True
-                assert ir.Module.parse(result.mlir_text).operation.verify()
-            oracle = differential_op(model, inputs, name="mixed_dtype_bucketize")
-            assert oracle.ours_lowered, oracle.error
-            assert oracle.verdict in {"ok", "ok (non-canonical ops)", "no-oracle"}

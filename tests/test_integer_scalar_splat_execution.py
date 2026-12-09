@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from test_activation_boundary_semantics import native_activation
+from tests.test_activation_boundary_semantics import native_activation
 
 
 class ScalarBinary(torch.nn.Module):

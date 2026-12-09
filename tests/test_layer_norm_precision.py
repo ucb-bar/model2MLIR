@@ -55,4 +55,6 @@ def test_half_layer_norm_framework_uses_wide_intermediates(dtype):
     computed = (
         centered * torch.rsqrt(variance + 1e-5) * weight.float() + bias.float()
     ).to(dtype)
-    torch.testing.assert_close(computed, reference, atol=0, rtol=0)
+    # f32 intermediates: equal up to the final rounding (one ulp of the narrow type; the
+    # f32 summation order of the mean differs between ATen CPU kernel sets).
+    torch.testing.assert_close(computed, reference, atol=0, rtol=torch.finfo(dtype).eps)

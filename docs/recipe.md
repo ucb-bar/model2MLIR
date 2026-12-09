@@ -1,0 +1,76 @@
+# Quantization recipes (`quant_recipe`)
+
+`m2m capture --format int8 --recipe RECIPE.json` quantizes a workload as a `quant_recipe`
+recipe describes. A recipe is data derived on the compiler side from a target (Merlin's
+`quant_recipe.derive`); model2MLIR realizes it on the PyTorch program with TorchAO PT2E and
+never names a target or a model. Without `--recipe`, the built-in default is a plain static
+W8A8 recipe (`m2m.quantize.DEFAULT_RECIPE`).
+
+Every field is either realized, recorded, or refused by name: a capture never drops a
+numerical requirement silently. `recipe_sha256`, when present, must equal the content digest.
+
+## Realized fields
+
+| Field | Meaning |
+| --- | --- |
+| `activation` | int8, static, per-tensor, symmetric, `histogram` or `minmax` observer, `quant_min`/`quant_max` |
+| `weight` | int8, static, symmetric, `minmax`, per `tensor` or `channel`; `channels_per_scale` shares one scale over each run of that many output channels (the largest range in the group) |
+| `families` | `contraction` (required: conv2d, linear and matmuls against a stored weight); `activation_contraction` (matmuls between two run-time activations; needs `dynamic`); `operand_sum`, `window_mean` (an add or mean on the activation grid, only where every reader is a quantized contraction) |
+| `accumulator_dtype` | `int32` |
+| `bias_domain` | `accumulator`: without an epilogue, each bias is rounded onto its accumulator grid `s_x * s_w` (`bias_grid` in `bundle.json`); `float`: left as is |
+| `epilogue` | `integer_epilogue`: each contraction is rewritten as its output path computes it: unit-scale int8 operands, an int32 bias code preloaded into the accumulator, an optional rectifier, one f32 multiplier per output channel, uniform over `columns_per_scale` columns, and at a requantizing exit (every reader quantizes the value anyway) a quantize of scale one |
+| `dynamic` | `dynamic_contractions` with `scales: static_heads`: every placed activation contraction becomes int8 products with one static scale per head, calibrated on the calibration samples; `planes` (`softmax_output`, `softmax_partner`, `operand`, `residual_operand`) carry an operand on up to three int8 planes; `site_agreement` is a per-site bar (cosine and relative RMS error against the float contraction of the site's own operands) the capture refuses to miss |
+| `float_island` | operations held to at least fp32 |
+| `framework_capture_policy` | `calibration_count` (samples observed; 100 when absent) and `observer_epsilon` |
+| `software_admission` | the operation rows a target admits: a site is quantized only when some row for its family is not contradicted by the observed signature (operand dtype, accumulator dtype, rank, layout, scale granularity) |
+| `recovery` | must be all false |
+
+Placement: a leaf `Linear` or `Conv` with a weight is a contraction site, a pooling module
+a `window_mean` site; any other leaf module (a normalization, an unknown kind) keeps its
+arithmetic in float. Arithmetic owned by a container (a residual add, attention's matmuls)
+is placed by its own family.
+
+## Recorded fields
+
+`why`, `methodology`, `recipe_sha256`, `status` (must be `derived`), `target`, `unit`,
+`unquantized`, `underivable` and `software_numerical_engine` are carried in `recipe.json`
+but do not change the program.
+
+## Refused fields
+
+Anything else is refused with its name, notably the opt-in integer extensions of later
+recipe variants: `output_quantization`, `accumulator_residual`, `integer_mean`,
+`operand_sum_grid`, `projection_input_reuse`, `static_planes`, `numerical_selection`, a
+host-float epilogue bias, a native context readout (`dynamic.context_output`), a
+softmax-axis shift (`dynamic.smooth`), GPTQ weight rounding and active `recovery` steps.
+
+## The protocol recipes
+
+`tests/fixtures/recipes/merlin_{resnet50,smolvla,tiny_llama}.json` are the recipes the
+release workloads are deployed with (Merlin `examples/gemmini/protocol/recipes/`). With the
+workloads' pinned checkpoints, inputs and calibration data they reproduce the int8
+programs of Merlin's previous full-model pipeline exactly.
+
+## Authored numerical contracts
+
+An operation whose encoding or accumulation has no matching affine recipe can
+use `m2m.quantize.authored.AuthoredQuantizer`. The caller binds an exact ATen
+overload, an operand-admission check, and a callable or PyTorch module that
+implements the selected contract. The callable must support FakeTensor with
+the same output shape and device as the original operation. A different output
+dtype must be declared explicitly.
+
+```python
+from m2m.quantize.authored import AuthoredQuantizer, AuthoredRule, rewrite
+
+rule = AuthoredRule(torch.ops.aten.matmul.default, target_product, admits, "product")
+deployed, sites = rewrite(torch.export.export(model, example_inputs), AuthoredQuantizer([rule]))
+exported = torch.export.export(deployed, example_inputs)
+```
+
+The report records replacements and refusals with their source FX signatures.
+This path uses TorchAO's quantizer and annotation interfaces for site selection.
+The bound implementation owns materialization and any calibration state. It
+does not run through TorchAO's generic observer insertion or affine Q/DQ
+conversion. Capture the export with `as_authored` so model2MLIR imports the
+arithmetic the caller supplied.

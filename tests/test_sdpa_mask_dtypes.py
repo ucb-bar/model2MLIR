@@ -4,12 +4,12 @@ import ctypes
 import subprocess
 
 import pytest
-import test_sdpa_mask_semantics as masks
+import tests.test_sdpa_mask_semantics as masks
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from xdsl.dialects import builtin
 
-from m2m.ir.torchmlir_decomps import _sdpa
+from m2m.ir.export_decomps import _sdpa
 
 native_tools = masks.native_tools
 DTYPES = (

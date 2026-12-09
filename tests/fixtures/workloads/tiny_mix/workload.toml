@@ -1,0 +1,9 @@
+schema = "m2m.workload"
+name = "tiny_mix"
+description = "Small conv/norm/attention mix for fast capture tests"
+entry = "model:build"
+seed = 3
+
+[params]
+channels = 8
+image_size = 12

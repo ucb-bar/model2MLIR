@@ -2,35 +2,18 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-.eggs/
-dist/
 build/
+dist/
 .venv/
 venv/
 .pytest_cache/
-.mypy_cache/
 .ruff_cache/
 
-# torch-mlir / LLVM source build outputs (the submodule tree itself is tracked
-# via .gitmodules; its build artifacts are not)
-third_party/torch-mlir/build/
-third_party/**/build/
-*.so
-
-# scratch
-tmp/
+# captures and inspection output
 /out/
-*.mlir.tmp
 
 # editor / OS
 .DS_Store
 *.swp
 .idea/
 .vscode/
-
-# generated MLIR captures
-workloads/**/*.mlir
-
-# externalized weight artifacts (build outputs)
-workloads/**/*.safetensors
-workloads/**/*.manifest.json

@@ -1,6 +1,6 @@
-"""CompGen quantization dialect.
+"""model2MLIR quantization dialect (``quant_ext``).
 
-``compgen.quant`` mirrors TorchAO's quantized-tensor model directly so
+``quant_ext`` mirrors TorchAO's quantized-tensor model directly so
 that Payload IR can represent quantized computations without opaque
 calls. The dialect owns:
 

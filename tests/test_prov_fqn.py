@@ -3,8 +3,6 @@ backbone from action head (prov.module only keeps the first/wrapper component)."
 
 from __future__ import annotations
 
-import re
-
 import torch
 import torch.nn as nn
 
@@ -39,18 +37,14 @@ class _VLA(nn.Module):
         return self.action_expert(self.vision_backbone(x))
 
 
-def _matmul_fqns(mlir_text: str) -> list[str]:
-    out = []
-    for line in mlir_text.splitlines():
-        if "linalg.matmul" in line:
-            m = re.search(r'prov\.fqn = "([^"]*)"', line)
-            out.append(m.group(1) if m else None)
-    return out
+def _matmul_fqns(module) -> list[str | None]:
+    return [op.attributes["prov.fqn"].data if "prov.fqn" in op.attributes else None
+            for op in module.walk() if op.name == "linalg.matmul"]
 
 
 def test_prov_fqn_distinguishes_submodules():
-    r = m2m.convert(_VLA(), (torch.randn(2, 16),), backend="fx_importer")
-    fqns = _matmul_fqns(r.mlir_text)
+    r = m2m.convert(_VLA(), (torch.randn(2, 16),))
+    fqns = _matmul_fqns(r.module)
     assert fqns, "expected at least one linalg.matmul with a prov.fqn"
     joined = " ".join(f for f in fqns if f)
     # The two submodules are distinguishable in the FQNs (impossible from prov.module alone

@@ -14,7 +14,8 @@ from xdsl.ir.affine import AffineExpr, AffineMap
 
 import m2m
 from m2m.ir.decompositions import _identity_signed_i8_storage
-from test_activation_boundary_semantics import descriptor
+from tests.test_activation_boundary_semantics import descriptor
+from tests.helpers import set_conv_lowering
 
 
 def cast_generic(*, bits=8, unsigned=False, permuted=False, reduction=False, extra=False):
@@ -66,8 +67,7 @@ def native_model(tmp_path, model, arrays, optimization):
         pytest.skip('native convolution controls require MLIR/LLVM tools')
     opt = Path(translate).with_name('mlir-opt')
     examples = tuple(torch.zeros(a.shape,dtype=torch.from_numpy(a).dtype) for a in arrays)
-    converted = m2m.convert(model,examples,backend='fx_importer')
-    assert converted.ok, converted.diagnostics
+    converted = m2m.convert(model,examples)
     converted.module.verify()
     dots = [op for op in converted.module.walk() if op.name=='linalg.generic'
             and any(it.data==linalg.IteratorType.REDUCTION for it in op.iterator_types)]
@@ -96,7 +96,7 @@ def native_model(tmp_path, model, arrays, optimization):
 @pytest.mark.parametrize('groups',[1,2])
 @pytest.mark.parametrize('readout',['raw_i32','native_i8_scale1'])
 def test_complete_native_i8_storage_convolution(tmp_path,monkeypatch,optimization,groups,readout):
-    monkeypatch.setenv('M2M_CONV_LOWERING','im2col')
+    set_conv_lowering(monkeypatch, 'im2col')
     palette=np.array([-128,-127,-1,0,1,126,127],dtype=np.int8)
     x=np.resize(palette,(2,4,7,8)).copy()
     w=np.resize(palette[::-1],(6,4//groups,3,2)).copy()

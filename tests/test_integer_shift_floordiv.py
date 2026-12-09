@@ -25,7 +25,7 @@ import pytest
 import torch
 
 import m2m
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 
 
 class _Bin(torch.nn.Module):
@@ -99,8 +99,7 @@ def _the_generic(module, op_kind: str):
 
 
 def _capture(model, inputs, op_kind):
-    r = m2m.convert(model.eval(), inputs, backend="fx_importer")
-    assert r.ok
+    r = m2m.convert(model.eval(), inputs)
     assert sum(opaque_report(r.mlir_text).values()) == 0, r.mlir_text
     assert "arith.sitofp" not in r.mlir_text and "math.floor" not in r.mlir_text
     return _the_generic(r.module, op_kind)
@@ -152,13 +151,9 @@ def test_bitwise_and_tensor_int8_does_not_regress():
     assert _run(gen, values.tolist(), masks.tolist()) == torch.bitwise_and(values, masks).tolist()
 
 
-def test_bitwise_and_scalar_trace_keeps_source_dtype_and_width():
+def test_bitwise_and_scalar_keeps_source_dtype_and_width():
     values = torch.tensor([-(2**63), -1, 0, 2**63 - 1], dtype=torch.int64)
-    result = m2m.convert(_Un(lambda x: x & 65535).eval(), (values,), backend="fx_importer", capture_trace=True)
-    assert result.ok and result.capture_trace["status"] == "complete"
-    original = result.capture_trace["graphs"]["original"]["nodes"]
-    assert [(node["target"], node["results"][0]["dtype"]) for node in original
-            if node["target"] == "aten.__and__.Scalar"] == [("aten.__and__.Scalar", "int64")]
+    result = m2m.convert(_Un(lambda x: x & 65535).eval(), (values,))
     assert "arith.andi" in result.mlir_text and "tensor<4xi64>" in result.mlir_text
     assert opaque_report(result.mlir_text) == {}
     result.module.verify()
@@ -210,7 +205,7 @@ def test_shift_promotes_a_narrower_amount():
 def test_shift_broadcasts_a_row_amount():
     a = torch.arange(-40, 40, dtype=torch.int64).reshape(8, 10) * 1001
     s = torch.arange(8, dtype=torch.int64).reshape(8, 1)
-    r = m2m.convert(_Bin(torch.bitwise_right_shift).eval(), (a, s), backend="fx_importer")
+    r = m2m.convert(_Bin(torch.bitwise_right_shift).eval(), (a, s))
     assert sum(opaque_report(r.mlir_text).values()) == 0
     assert "arith.shrsi" in r.mlir_text
 
@@ -219,7 +214,7 @@ def test_unsigned_shift_stays_opaque():
     """A uint8 is the same signless i8 as an int8; an arithmetic shift of it would type-check and be
     wrong, so it is left to the opaque path rather than guessed."""
     a = torch.tensor([0, 1, 128, 255], dtype=torch.uint8)
-    r = m2m.convert(_Un(lambda x: x >> 1).eval(), (a,), backend="fx_importer")
+    r = m2m.convert(_Un(lambda x: x >> 1).eval(), (a,))
     assert "arith.shrsi" not in r.mlir_text
     assert sum(opaque_report(r.mlir_text).values()) == 1
 
@@ -299,7 +294,7 @@ def test_python_int_on_the_left(kind, fn):
 def test_true_division_mode_none_is_ordinary_division():
     a = torch.tensor([-7, 7, 3], dtype=torch.int64)
     b = torch.tensor([2, 2, -2], dtype=torch.int64)
-    r = m2m.convert(_Bin(lambda x, y: torch.div(x, y, rounding_mode=None)).eval(), (a, b), backend="fx_importer")
+    r = m2m.convert(_Bin(lambda x, y: torch.div(x, y, rounding_mode=None)).eval(), (a, b))
     assert sum(opaque_report(r.mlir_text).values()) == 0
     assert "arith.divf" in r.mlir_text and "arith.floordivsi" not in r.mlir_text
 
@@ -308,6 +303,6 @@ def test_float_floor_division_stays_opaque():
     """torch's float floor division is not ``floor(a / b)`` (it is fmod-based); not written here."""
     a = torch.tensor([-7.5, 7.0], dtype=torch.float32)
     b = torch.tensor([2.0, -2.0], dtype=torch.float32)
-    r = m2m.convert(_Bin(lambda x, y: torch.div(x, y, rounding_mode="floor")).eval(), (a, b), backend="fx_importer")
+    r = m2m.convert(_Bin(lambda x, y: torch.div(x, y, rounding_mode="floor")).eval(), (a, b))
     assert "arith.floordivsi" not in r.mlir_text
     assert sum(opaque_report(r.mlir_text).values()) == 1

@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from m2m.capture import pt2e_integer_reference as reference
+from m2m.quantize import integer_reference as reference
 
 
 def _original(lhs, rhs):

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import m2m
 import pytest
 import torch
-from m2m.coverage import opaque_report
+from tests.helpers import opaque_report
 from m2m.ir.decompositions import decompose_bitwise_xor
 from xdsl.dialects.builtin import TensorType, f32
 from xdsl.ir import Block
@@ -114,8 +114,8 @@ def test_tensor_xor_has_exact_typed_broadcast_body(fn, target, case):
     exported = torch.export.export(model, inputs)
     assert target in [str(node.target) for node in exported.graph.nodes if node.op == "call_function"]
 
-    result = m2m.convert(model, inputs, backend="fx_importer")
-    assert result.ok and opaque_report(result.mlir_text) == {}, result.mlir_text
+    result = m2m.convert(model, inputs)
+    assert opaque_report(result.mlir_text) == {}, result.mlir_text
     result.module.verify()
     generics = [
         op
@@ -162,5 +162,5 @@ def test_unsigned_to_signed_promotion_remains_opaque(signed_dtype):
     # from uint8 needs separate typed source evidence before it can be lowered.
     unsigned = torch.tensor([0, 1, 127, 128, 255], dtype=torch.uint8)
     signed = torch.tensor([-1, 0, 1, 2, 3], dtype=signed_dtype)
-    result = m2m.convert(_Xor(torch.bitwise_xor).eval(), (unsigned, signed), backend="fx_importer")
-    assert result.ok and opaque_report(result.mlir_text) == {"aten_bitwise_xor_Tensor": 1}
+    result = m2m.convert(_Xor(torch.bitwise_xor).eval(), (unsigned, signed))
+    assert opaque_report(result.mlir_text) == {"aten_bitwise_xor_Tensor": 1}

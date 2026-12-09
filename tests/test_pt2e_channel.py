@@ -5,8 +5,8 @@ import torch.ao.quantization.fx._decomposed  # noqa: F401 -- registers portable 
 from torch import nn
 
 import m2m
-from m2m.capture.pt2e_integerize import integerize_pt2e
-from m2m.coverage import opaque_report
+from m2m.quantize.integerize import integerize_pt2e
+from tests.helpers import opaque_report
 
 
 class ChannelContraction(nn.Module):
@@ -40,7 +40,7 @@ def _inputs(kind):
 def test_frozen_output_channel_linear_conv_and_batched_matmul_capture():
     """Each real export rewrites, executes, and lowers with exact source accounting."""
     from torch.ao.quantization import allow_exported_model_train_eval
-    from m2m.capture.pt2e_integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
 
     for kind in ("linear", "conv2d", "matmul"):
         inputs = _inputs(kind)
@@ -54,15 +54,14 @@ def test_frozen_output_channel_linear_conv_and_batched_matmul_capture():
         if reference is not None:
             torch.testing.assert_close(model(*inputs), reference.output, atol=0, rtol=0)
         allow_exported_model_train_eval(model)
-        result = m2m.convert(model, inputs, backend="fx_importer", capture_trace=True)
-        assert result.ok and opaque_report(result.mlir_text) == {}
-        assert result.capture_trace["status"] == "complete"
+        result = m2m.convert(model, inputs)
+        assert opaque_report(result.mlir_text) == {}
         assert 'prov.aten = "aten._int_mm.default"' in result.mlir_text
 
 
 def test_integer_reference_preserves_float_attention_after_integer_linears():
     """An attention matmul over linear results is not itself a PT2E Q/DQ contraction."""
-    from m2m.capture.pt2e_integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
 
     class Attention(nn.Module):
         def __init__(self, style):
@@ -116,7 +115,7 @@ def test_channel_reduction_axes_and_nonzero_zero_points_remain_diagnostic():
 
 
 def test_channel_scale_dtype_and_qparams_are_not_substituted():
-    from m2m.capture.pt2e_integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
 
     inputs = _inputs("linear")
     model = torch.export.export(ChannelContraction("linear", scale_dtype=torch.float64).eval(), inputs).module()
@@ -130,25 +129,19 @@ def test_channel_scale_dtype_and_qparams_are_not_substituted():
     torch.testing.assert_close(model(*inputs), expected, atol=1e-5, rtol=1e-5)
 
 
-def test_actual_torchao_pt2e_channel_pipeline_preserves_original_trace():
-    from m2m.capture.torchao_pipeline import QuantizationConfig, apply_quantization
+def test_actual_torchao_pt2e_channel_pipeline_integerizes_and_lowers():
+    from tests.helpers import static_w8a8
 
     for model, inputs in ((nn.Sequential(nn.Linear(8, 5), nn.ReLU()).eval(), _inputs("linear")),
                           (nn.Sequential(nn.Conv2d(3, 5, 3, padding=1), nn.ReLU()).eval(), _inputs("conv2d"))):
-        original = m2m.capture_frontend_snapshot(model, inputs)
-        config = QuantizationConfig(scheme="int8_static_act_int8_weight")
-        quantized = apply_quantization(model, config, example_inputs=inputs,
-                                      original_frontend_snapshot=original)
+        quantized, _ = static_w8a8(model, inputs)
         portable = quantized(*inputs)
         integer, receipt = integerize_pt2e(quantized, inputs)
         assert receipt["quantized_contractions_integerized"] == 1 and receipt["refusals"] == []
         assert receipt["qparams"][0]["weight"]["granularity"] == "channel"
         torch.testing.assert_close(integer(*inputs), portable, atol=1e-5, rtol=1e-5)
-        result = m2m.convert(integer, inputs, backend="fx_importer", capture_trace=True,
-                             quantization=config, quantization_preapplied=True,
-                             original_frontend_snapshot=original)
-        assert result.ok and result.capture_trace["status"] == "complete"
-        assert result.capture_trace["graphs"]["original"]["sha256"] == original["sha256"]
+        result = m2m.convert(integer, inputs)
+        assert not result.opaque_calls
 
 
 def test_dynamic_or_nonfinite_channel_scales_cannot_qualify():
@@ -200,7 +193,7 @@ def test_bf16_dequant_linear_requires_a_distinct_precision_contract():
     qx = torch.tensor([[123, 117, -90, 31]], dtype=torch.int8)
     exported = torch.export.export(Bf16QDQLinear(), (qx,)).module()
     portable = exported(qx)
-    from m2m.capture.pt2e_integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
 
     reference = run_pt2e_integer_reference(exported, (qx,), expected_contractions=0)
     torch.testing.assert_close(reference.output, portable, atol=0, rtol=0)
@@ -218,8 +211,8 @@ def test_bf16_dequant_linear_requires_a_distinct_precision_contract():
     from torch.ao.quantization import allow_exported_model_train_eval
 
     allow_exported_model_train_eval(rewritten)
-    lowered = m2m.convert(rewritten, (qx,), backend="fx_importer")
-    assert lowered.ok and opaque_report(lowered.mlir_text) == {}
+    lowered = m2m.convert(rewritten, (qx,))
+    assert opaque_report(lowered.mlir_text) == {}
     assert "quant_ext.dequantize_per_tensor" in lowered.mlir_text
     assert "tensor<1x4xbf16>" in lowered.mlir_text
     assert 'prov.aten = "aten._int_mm.default"' not in lowered.mlir_text
@@ -253,7 +246,7 @@ def test_mixed_qdq_precision_records_integer_and_float_lanes():
     qx = torch.tensor([[123, 117, -90, 31]], dtype=torch.int8)
     exported = torch.export.export(MixedQDQ(), (qx,)).module()
     portable = exported(qx)
-    from m2m.capture.pt2e_integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
 
     reference = run_pt2e_integer_reference(exported, (qx,), expected_contractions=1)
     assert reference.linear_count == 1
@@ -277,8 +270,8 @@ def test_mixed_qdq_precision_records_integer_and_float_lanes():
     from torch.ao.quantization import allow_exported_model_train_eval
 
     allow_exported_model_train_eval(rewritten)
-    lowered = m2m.convert(rewritten, (qx,), backend="fx_importer")
-    assert lowered.ok and opaque_report(lowered.mlir_text) == {}
+    lowered = m2m.convert(rewritten, (qx,))
+    assert opaque_report(lowered.mlir_text) == {}
     assert lowered.mlir_text.count('prov.aten = "aten._int_mm.default"') >= 1
     assert "quant_ext.dequantize_per_tensor" in lowered.mlir_text
     assert "tensor<1x4xbf16>" in lowered.mlir_text
@@ -286,7 +279,7 @@ def test_mixed_qdq_precision_records_integer_and_float_lanes():
 
 def test_a_float_product_reading_one_shared_dequantize_stays_a_float_island():
     """Only a contraction with two dequantized operands is a quantized site, as the reference counts."""
-    from m2m.capture.pt2e_integer_reference import run_pt2e_integer_reference
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
 
     class SharedDequantize(nn.Module):
         def forward(self, x, y):

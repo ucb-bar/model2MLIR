@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from m2m.capture.outlier_split import (
+from m2m.quantize.outlier_split import (
     bucket_widths,
     gated_units,
     pad_gated_widths,

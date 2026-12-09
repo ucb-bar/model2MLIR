@@ -46,8 +46,7 @@ def test_capture_preserves_gelu_mode(mode):
             return torch.nn.functional.gelu(x, approximate=mode)
 
     result = m2m.convert(
-        Gelu(), (torch.randn(11, dtype=torch.bfloat16),), backend="fx_importer"
+        Gelu(), (torch.randn(11, dtype=torch.bfloat16),)
     )
-    assert result.ok, result.diagnostics
     assert ("math.tanh" in result.mlir_text) == (mode == "tanh")
     assert ("math.erf" in result.mlir_text) == (mode == "none")
