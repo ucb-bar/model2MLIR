@@ -56,6 +56,9 @@ def test_contiguous_fp32_mean_matches_default_x86_source(width):
         result = convert(Mean(), (source,))
         assert not result.opaque_calls
         assert any(op.name == "scf.for" for op in result.module.walk())
+        (mean,) = [op for op in result.module.walk() if "prov.mean_axes" in op.attributes]
+        assert tuple(mean.attributes["prov.mean_axes"].iter_values()) == (0,)
+        assert mean.attributes["prov.mean_order"].data == "pytorch_2_10_default_x86_fp32"
         interpreter = Interpreter(result.module)
         for impls in (ArithFunctions(), FuncFunctions(), LinalgFunctions(), TensorFunctions(),
                       ScfFunctions(), Float32Functions()):
