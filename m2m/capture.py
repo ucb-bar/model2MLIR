@@ -422,8 +422,10 @@ def _conversion_outputs(module: Any, inputs: tuple[Any, ...]) -> tuple[list[np.n
     refinement: list[float] = []
     for node in module.graph.nodes:
         if _is_int8_conversion(node):
-            custom = node.meta.setdefault("custom", {})
-            custom["m2m_int8_conversion"] = marked[node.name] = len(marked)
+            # Copy before tagging: TorchAO copies node meta onto derived nodes, so many FX nodes
+            # can share one ``custom`` dict and an in-place write would tag every sharer.
+            marked[node.name] = len(marked)
+            custom = node.meta["custom"] = {**(node.meta.get("custom") or {}), "m2m_int8_conversion": marked[node.name]}
             refinement.append(float(custom.get("m2m_int8_refinement", 1.0)))
     recorded: list[np.ndarray | None] = [None] * len(marked)
 

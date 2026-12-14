@@ -79,7 +79,9 @@ This writes `<bundle>/inspect/`:
   first integer contraction and `quant_ext` op.
 
 A baseline can be another bundle or any `.mlir` file. Custom-form text that xDSL does
-not read is converted with upstream `mlir-opt` first.
+not read is converted with upstream `mlir-opt` first. The native tests (upstream
+`mlir-opt`, `mlir-translate`, `clang`) last passed against LLVM main `eec153d7cb0f`
+(2026-12-09).
 
 ## Python
 

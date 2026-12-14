@@ -132,6 +132,33 @@ def test_a_site_below_the_agreement_bar_is_refused():
         quantize(Attention().eval(), (torch.randn(1, 24, 64),), load_recipe(raw))
 
 
+def test_repeated_kv_scales_remain_explicit_in_the_imported_graph():
+    from m2m.quantize.pt2e import quantize
+
+    class GroupedAttention(nn.Module):
+        def forward(self, query, key, value):
+            key, value = (t.repeat_interleave(2, dim=1) for t in (key, value))
+            return nn.functional.scaled_dot_product_attention(query, key, value)
+
+    rng = torch.Generator().manual_seed(0)
+
+    def sample():
+        return tuple(torch.randn(1, heads, 24, 32, generator=rng) for heads in (4, 2, 2))
+
+    model = GroupedAttention().eval()
+    inputs, calibration = sample(), [sample() for _ in range(4)]
+    recipe = protocol("tiny_llama")
+    quantized, stats = quantize(model, inputs, recipe, calibration=calibration)
+    assert stats["static_heads"]["rewritten"] == 2
+    scales = [v for k, v in quantized.named_buffers() if k.endswith("_rhs")]
+    assert len(scales) == 2 and all(v.shape == (1, 2, 1, 1, 1) for v in scales)
+    assert all(v.flatten().unique().numel() == 2 for v in scales)
+    integer, _ = integerized(quantized, inputs, 0)
+    result = m2m.convert(integer, inputs)
+    assert not result.opaque_calls
+    assert "tensor<1x2x1x1x1xf32>" in str(result.module)
+
+
 class Decoderish(nn.Module):
     """A residual add read by a norm, a norm's mean, and a linear owned by an unmapped leaf."""
 

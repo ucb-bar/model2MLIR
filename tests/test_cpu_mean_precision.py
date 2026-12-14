@@ -24,18 +24,22 @@ class Mean(torch.nn.Module):
 
 @register_impls
 class Float32Functions(InterpreterFunctions):
+    # xDSL >= 0.75 interpreters pass and return scalars as FloatAttr (xdsl#6680, #6612): unwrap with
+    # `.value.data` and wrap each result in the op's result type.
     @impl(tensor.SplatOp)
     def splat(self, interpreter, op, args):
         assert not op.result.type.get_shape()
-        return (ShapedArray(TypedPtr.new_float32([args[0]]), []),)
+        return (ShapedArray(TypedPtr.new_float32([args[0].value.data]), []),)
 
     @impl(arith.AddfOp)
     def add(self, interpreter, op, args):
-        return (float(np.float32(args[0]) + np.float32(args[1])),)
+        total = np.float32(args[0].value.data) + np.float32(args[1].value.data)
+        return (builtin.FloatAttr(float(total), op.result.type),)
 
     @impl(arith.DivfOp)
     def divide(self, interpreter, op, args):
-        return (float(np.float32(args[0]) / np.float32(args[1])),)
+        quotient = np.float32(args[0].value.data) / np.float32(args[1].value.data)
+        return (builtin.FloatAttr(float(quotient), op.result.type),)
 
 
 @pytest.mark.parametrize("width", [13, 2055, 8224])
@@ -52,6 +56,9 @@ def test_contiguous_fp32_mean_matches_default_x86_source(width):
         result = convert(Mean(), (source,))
         assert not result.opaque_calls
         assert any(op.name == "scf.for" for op in result.module.walk())
+        (mean,) = [op for op in result.module.walk() if "prov.mean_axes" in op.attributes]
+        assert tuple(mean.attributes["prov.mean_axes"].iter_values()) == (0,)
+        assert mean.attributes["prov.mean_order"].data == "pytorch_2_10_default_x86_fp32"
         interpreter = Interpreter(result.module)
         for impls in (ArithFunctions(), FuncFunctions(), LinalgFunctions(), TensorFunctions(),
                       ScfFunctions(), Float32Functions()):

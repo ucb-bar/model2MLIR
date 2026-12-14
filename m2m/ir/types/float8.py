@@ -1,4 +1,4 @@
-"""Map exact PyTorch FP8 storage formats to the standard xDSL 0.72 types."""
+"""Map exact PyTorch FP8 storage formats to the standard xDSL types."""
 
 from xdsl.dialects.builtin import Float8E4M3FNType, Float8E5M2Type
 

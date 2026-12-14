@@ -32,6 +32,7 @@ SCHEMA = "m2m.bundle"
 # numpy dtype name <-> MLIR element type spelling.
 _MLIR_DTYPE = {"float32": "f32", "float64": "f64", "float16": "f16", "int64": "i64",
                "int32": "i32", "int16": "i16", "int8": "i8", "uint8": "ui8", "bool": "i1"}
+_TYPED_STORAGE = {"bfloat16": "bf16", "float8_e4m3fn": "f8E4M3FN", "float8_e5m2": "f8E5M2"}
 
 
 def mlir_dtype(array: np.ndarray) -> str:
@@ -62,10 +63,9 @@ def _tensor_entry(array) -> dict[str, Any]:
     import torch
 
     if isinstance(array, torch.Tensor):
-        special = {torch.float8_e4m3fn: "f8E4M3FN", torch.bfloat16: "bf16"}
-        if array.dtype in special:
-            return {"dtype": special[array.dtype], "shape": list(array.shape)}
-        return {"dtype": _MLIR_DTYPE[str(array.dtype).removeprefix("torch.")], "shape": list(array.shape)}
+        name = str(array.dtype).removeprefix("torch.")
+        return {"dtype": _TYPED_STORAGE[name] if name in _TYPED_STORAGE else _MLIR_DTYPE[name],
+                "shape": list(array.shape)}
     return {"dtype": mlir_dtype(array), "shape": list(array.shape)}
 
 
@@ -75,9 +75,7 @@ def _matches_ir(declared, actual):
 
 def portable_tensor(tensor):
     """Preserve formats without NumPy storage as typed CPU tensors for safetensors."""
-    import torch
-
-    if tensor.dtype in (torch.float8_e4m3fn, torch.bfloat16):
+    if str(tensor.dtype).removeprefix("torch.") in _TYPED_STORAGE:
         return tensor.detach().cpu().contiguous().clone()
     return to_numpy(tensor)
 

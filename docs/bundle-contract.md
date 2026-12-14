@@ -61,8 +61,10 @@ unique and consecutive from zero in each program.
 
 When importing a contiguous FP32 mean along the innermost axis under the
 qualified PyTorch 2.10 DEFAULT x86 single-threaded profile, model2MLIR emits
-the source's interleaved addition order as scalar MLIR loops. Later
-lowering receives that order directly in the IR.
+the source's interleaved addition order as scalar MLIR loops. The mean's result
+producer records normalized axes in `prov.mean_axes` and identifies this
+qualified order in `prov.mean_order`. These attributes help analysis find the
+source reduction. The executable IR specifies the actual arithmetic.
 
 For the qualified oneDNN 3.7.1 AVX512 BF16 matrix-vector profile, model2MLIR
 also emits the source's pair order and FP32 partial sums. Each pair adds
@@ -190,3 +192,6 @@ Each program carries `original_aten_sites` from the exported framework graph and
 Provider rules receive available source IDs in `_original_sites`. Site records include the registered schema when available.
 
 `m2m coverage [BUNDLE ...]` writes the installed ATen registry, capture digests and observed call sites as JSON. With the `coverage` extra installed, `m2m probe-aten mm addmm bmm --limit 2 --out SAMPLES` exports upstream PyTorch OpInfo examples and records failed and opaque conversions alongside successes.
+## Reduced-precision operands
+
+FP8 E4M3FN, FP8 E5M2, and BF16 tensors keep their dtype and byte pattern in safetensors. `m2m.ir.float_storage.encode` and `decode` can also carry FP4 E2M1, FP6 E2M3 or E3M2, FP8, and E8M0 scale codes as one `i8` per logical element. The importer emits the exact scalar float type inside `linalg.generic`. Packing pairs into nibbles, fitting LUTs, and computing block scales are policies for the selected target. Its frontend supplies those policies before export.

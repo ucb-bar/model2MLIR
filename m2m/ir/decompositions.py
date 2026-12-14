@@ -30,6 +30,8 @@ from xdsl.dialects.linalg import MatmulOp, TransposeOp
 from xdsl.dialects.tensor import EmptyOp
 from xdsl.ir import Operation, SSAValue
 
+from m2m.ir.float_storage import lower_decode, lower_encode
+
 _CONV_LOWERINGS = ("auto", "direct", "grouped_direct", "im2col")
 _CONV_LOWERING: contextvars.ContextVar[str] = contextvars.ContextVar("conv_lowering", default="auto")
 
@@ -1249,8 +1251,11 @@ def decompose_addmm(
 ) -> DecompResult:
     """Decompose aten.addmm.default(bias, mat1, mat2, ...) -> matmul + bias add."""
 
+    from xdsl.dialects.builtin import IntegerType
     from xdsl.dialects.func import CallOp
 
+    if isinstance(_t_elem(operands[1]), IntegerType):
+        return _decompose_integer_addmm(operands, meta)
     val: Any = meta["val"]
     result_type = TensorType(_t_elem(operands[1]), _static_shape(val.shape))
     ops: list[Operation] = []
@@ -1297,6 +1302,49 @@ def decompose_addmm(
     region_ids.append(add_rid)
     ops.append(bias_add)
     return DecompResult(ops=ops, result=bias_add.res[0], region_ids=region_ids)
+
+
+def _decompose_integer_addmm(operands, meta):
+    from xdsl.dialects.arith import AddiOp, ConstantOp, MuliOp
+    from xdsl.dialects.builtin import IntegerAttr
+
+    bias, lhs, rhs = operands
+    elem = _t_elem(lhs)
+    shape = _static_shape(meta["val"].shape)
+    options = meta.get("_fx_kwargs", {})
+    alpha, beta = options.get("alpha", 1), options.get("beta", 1)
+    maps = [_broadcast_map(shape, shape), _broadcast_map(_shape_of(bias) or [], shape)]
+    if (any(d < 0 for d in shape) or maps[1] is None or _t_elem(bias) != elem or _t_elem(rhs) != elem
+            or any(type(x) is not int or not -(1 << 63) <= x < 1 << 63 for x in (alpha, beta))):
+        return _opaque_decomp("aten_addmm", operands, meta, "matmul", pattern_hint="addmm")
+
+    def scale(value, factor, ops):
+        if factor == 1:
+            return value
+        constant = ConstantOp(IntegerAttr(factor, elem, truncate_bits=True))
+        product = MuliOp(value, constant.result)
+        ops.extend([constant, product])
+        return product.result
+
+    def combine(args, _elem):
+        ops = []
+        product = scale(args[0], alpha, ops)
+        if beta != 0:
+            bias = scale(args[1], beta, ops)
+            addition = AddiOp(product, bias)
+            ops.append(addition)
+            product = addition.result
+        return ops, product
+
+    ops, result = _matmul_opmath_2d(lhs, rhs, *shape, elem)
+    if (alpha, beta) != (1, 0):
+        inputs = [result, bias] if beta != 0 else [result]
+        body, result = _elementwise(inputs, TensorType(elem, shape), combine, input_maps=maps[:len(inputs)])
+        ops.extend(body)
+    rid = _next_region_id("matmul")
+    for op in ops:
+        _attach_region_id(op, rid)
+    return DecompResult(ops=ops, result=result, region_ids=[rid], pattern_hint="addmm")
 
 
 # ============================================================================
@@ -2286,8 +2334,9 @@ def decompose_mean_dim(operands, meta, node_name):
     from m2m.ir.cpu_reduction import default_x86_inner_sum, has_default_x86_sum_profile
 
     source = getattr(_fx_arg(meta, 0), "meta", {}).get("val")
-    if (dims == [len(in_shape) - 1] and in_shape[-1] >= 8
-            and has_default_x86_sum_profile(source) and val.dtype == source.dtype):
+    ordered = (dims == [len(in_shape) - 1] and in_shape[-1] >= 8
+               and has_default_x86_sum_profile(source) and val.dtype == source.dtype)
+    if ordered:
         rsh = in_shape[:-1]
         ops, summ = _elementwise([], TensorType(elem, rsh), default_x86_inner_sum(x, in_shape))
     else:
@@ -2313,6 +2362,9 @@ def decompose_mean_dim(operands, meta, node_name):
     for op in ops:
         _attach_region_id(op, rid)
         op.attributes["prov.family"] = StringAttr("reduce")
+    res.owner.attributes["prov.mean_axes"] = DenseArrayBase.from_list(i64, dims)
+    if ordered:
+        res.owner.attributes["prov.mean_order"] = StringAttr("pytorch_2_10_default_x86_fp32")
     return DecompResult(ops=ops, result=res, region_ids=[rid], pattern_hint="reduce_mean")
 
 
@@ -4613,6 +4665,26 @@ def _reshape_decomp(operands, meta, node_name, *, hint: str, prefix: str):
     return DecompResult(ops=ops, result=result, region_ids=[rid], pattern_hint=hint)
 
 
+def decompose_view_dtype(operands, meta, node_name):
+    """Reinterpret same-width values without changing shape or bit patterns."""
+    from xdsl.dialects.arith import BitcastOp
+    from xdsl.dialects.builtin import FixedBitwidthType
+
+    if not operands or not isinstance(operands[0].type, TensorType):
+        return None
+    source = operands[0].type.element_type
+    target = _element_type_from_meta(meta)
+    if not (isinstance(source, FixedBitwidthType) and isinstance(target, FixedBitwidthType)
+            and source.bitwidth == target.bitwidth):
+        return None
+
+    def build(args, _):
+        op = BitcastOp(args[0], target)
+        return [op], op.result
+
+    return _unary_elementwise(operands, meta, "dtype_cast", build, out_elem=target, dynamic_same_shape=True)
+
+
 def decompose_view(operands, meta, node_name):
     """aten.view.default(input, shape) -> tensor.reshape."""
     return _reshape_decomp(operands, meta, node_name, hint="view", prefix="view")
@@ -5485,8 +5557,8 @@ def decompose_sum_dim(operands, meta, node_name):
         x = cast[1]
         elem = out_elem
     add_cls = AddiOp if isinstance(elem, IntegerType) else AddfOp
-    dims = _fx_arg(meta, 1, None)
-    if dims is None:
+    dims = _fx_arg(meta, 1, meta.get("_fx_kwargs", {}).get("dim"))
+    if dims is None or isinstance(dims, (list, tuple)) and not dims:
         dims = list(range(len(in_shape)))
     elif isinstance(dims, int):
         dims = [dims]
@@ -7760,6 +7832,9 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten.div.Tensor": decompose_div_tensor,
     # layout / structural
     "aten.view.default": decompose_view,
+    "aten.view.dtype": decompose_view_dtype,
+    "m2m_float.encode.default": lower_encode,
+    "m2m_float.decode.default": lower_decode,
     "aten.unsqueeze.default": decompose_unsqueeze,
     "aten.lstm.input": decompose_lstm,
     "aten.pixel_shuffle.default": decompose_pixel_shuffle,

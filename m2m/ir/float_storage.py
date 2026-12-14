@@ -1,0 +1,111 @@
+"""Floating element encodings with one PyTorch byte per logical value."""
+
+from functools import lru_cache
+
+import torch
+from xdsl.dialects import arith, builtin
+
+
+FORMATS = {cls.name: cls for cls in (
+    builtin.Float4E2M1FNType, builtin.Float6E2M3FNType, builtin.Float6E3M2FNType,
+    builtin.Float8E4M3FNType, builtin.Float8E5M2Type, builtin.Float8E8M0FNUType,
+)}
+
+
+@lru_cache
+def _values(format: str):
+    element = FORMATS[format]()
+    return torch.tensor([element.decode_bits(code) for code in range(1 << element.bitwidth)], dtype=torch.float32)
+
+
+def encode(value: torch.Tensor, format: str) -> torch.Tensor:
+    """Round finite FP32 lanes to exact floating codes, saturating at the finite limit."""
+    torch._assert_async(torch.isfinite(value).all(), "floating encoding requires finite lanes")
+    return _encode(value, format)
+
+
+@torch.library.custom_op("m2m_float::encode", mutates_args=())
+def _encode(value: torch.Tensor, format: str) -> torch.Tensor:
+    element = FORMATS[format]()
+    if value.dtype != torch.float32 or not element.SEMANTICS.has_sign:
+        raise ValueError("floating encoding requires FP32 and a signed format")
+    half = 1 << (element.bitwidth - 1)
+    levels = _values(format)[:half]
+    levels = levels[torch.isfinite(levels)].to(value.device)
+    middle = (levels[1:] + levels[:-1]) * 0.5
+    absolute = value.abs().contiguous()
+    code = torch.bucketize(absolute, middle)
+    at_tie = (code < middle.numel()) & (absolute == middle[code.clamp(max=middle.numel() - 1)])
+    code = code + (at_tie & (code % 2 == 1)).to(code.dtype)
+    return (code + torch.signbit(value).to(code.dtype) * half).to(torch.int8)
+
+
+@_encode.register_fake
+def _encode_fake(value, format):
+    return torch.empty_like(value, dtype=torch.int8)
+
+
+@torch.library.custom_op("m2m_float::decode", mutates_args=())
+def decode(codes: torch.Tensor, format: str) -> torch.Tensor:
+    """Decode low bits of each byte to FP32 using the named floating encoding."""
+    if codes.dtype != torch.int8:
+        raise ValueError("floating codes must use int8 byte storage")
+    values = _values(format).to(codes.device)
+    return values[codes.long() & (values.numel() - 1)]
+
+
+@decode.register_fake
+def _decode_fake(codes, format):
+    return torch.empty_like(codes, dtype=torch.float32)
+
+
+def lower_codes(operands, meta, _name, *, encode):
+    """Use scalar truncf/extf and bitcasts in a shape-preserving linalg.generic."""
+    from m2m.ir.decompositions import DecompResult, _elementwise
+
+    format = meta["_fx_args"][1]
+    element = FORMATS[format]()
+    if encode and not element.SEMANTICS.has_sign:
+        raise ValueError("unsigned scale encodings require explicit scale selection")
+    source, = operands
+    byte = builtin.i8
+    f32 = builtin.f32
+    bits = builtin.IntegerType(element.bitwidth)
+    if source.type.element_type != (f32 if encode else byte):
+        raise ValueError("floating code conversion input has the wrong element type")
+    result_type = builtin.TensorType(byte if encode else f32, source.type.get_shape())
+
+    def narrow(args, _):
+        limit = max(x for x in _values(format)[:1 << (element.bitwidth - 1)].tolist() if x < float("inf"))
+        lo = arith.ConstantOp(builtin.FloatAttr(-limit, f32), f32)
+        hi = arith.ConstantOp(builtin.FloatAttr(limit, f32), f32)
+        maximum = arith.MaximumfOp(args[0], lo.result)
+        minimum = arith.MinimumfOp(maximum.result, hi.result)
+        cast = arith.TruncFOp(minimum.result, element)
+        word = arith.BitcastOp(cast.result, bits)
+        ops = [lo, hi, maximum, minimum, cast, word]
+        if bits != byte:
+            ops.append(arith.ExtUIOp(word.result, byte))
+        return ops, ops[-1].results[0]
+
+    def widen(args, _):
+        ops = [] if bits == byte else [arith.TruncIOp(args[0], bits)]
+        word = ops[-1].results[0] if ops else args[0]
+        cast = arith.BitcastOp(word, element)
+        extend = arith.ExtFOp(cast.result, f32)
+        return [*ops, cast, extend], extend.result
+
+    lowered = _elementwise([source], result_type, narrow if encode else widen,
+                           dynamic_extent_source=source)
+    if lowered is None:
+        raise ValueError("floating coding requires a shape-preserving tensor")
+    ops, result = lowered
+    return DecompResult(ops=ops, result=result, pattern_hint="dtype_cast")
+
+
+def lower_encode(operands, meta, name):
+    return lower_codes(operands, meta, name, encode=True)
+
+
+def lower_decode(operands, meta, name):
+    return lower_codes(operands, meta, name, encode=False)
