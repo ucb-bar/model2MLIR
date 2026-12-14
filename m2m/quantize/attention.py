@@ -224,6 +224,25 @@ def _shaped(vector: Any, rank: int, trailing: int) -> Any:
     return tensor.reshape([1] * (rank - 3) + list(vector.shape) + [1] * trailing)
 
 
+def _rhs_scale_input(emit: Emitter, name: str, scale: Any, rank: int) -> Any:
+    """Keep exact repetitions in a stored head scale visible at the quantizer input."""
+    shaped = _shaped(scale, rank, 2)
+    heads = shaped.shape[-3] if rank >= 3 else 1
+    if heads == 1:
+        return emit.constant(name, shaped)
+    vector = shaped.reshape(heads)
+    _, runs = emit.torch.unique_consecutive(vector, return_counts=True)
+    repeat = math.gcd(*runs.tolist())
+    if repeat == 1:
+        return emit.constant(name, shaped)
+    # Each group reads one element of the same immutable vector. Broadcasting
+    # before flattening the head axes makes that equality explicit in the IR.
+    group_shape = [1] * (rank - 3) + [heads // repeat, 1, 1, 1]
+    compact = emit.constant(name, vector[::repeat].clone().reshape(group_shape))
+    expanded = emit(_aten().expand.default, compact, [*group_shape[:-3], repeat, 1, 1])
+    return emit(_aten().reshape.default, expanded, list(shaped.shape))
+
+
 def _grid(low: int, high: int, digits: int) -> tuple[int, int, int]:
     """``(grid_min, grid_max, base)`` of an operand on ``digits`` int8 digits (one digit: the int8 range)."""
     if digits == 1:
@@ -292,7 +311,7 @@ def rewrite(graph_module: Any, node: Any, site: dict, stats: dict, *, low: int, 
     # The epsilon floors the step of a one-digit grid; a wider grid floors the same range.
     floor = eps * (high - low) / (span[1] - span[0])
     rhs_scale = _scale(stats[f"{node.name}:rhs"]["absmax"], *span, floor)
-    b_scale = emit.constant(f"_static_scale_{node.name}_rhs", _shaped(rhs_scale, rank_b, 2))
+    b_scale = _rhs_scale_input(emit, f"_static_scale_{node.name}_rhs", rhs_scale, rank_b)
     splitter = _residual_planes if residual_digits else _digit_planes
     rhs_planes = splitter(emit, b, b_scale, low=low, high=high, digits=digits)
     total = None
