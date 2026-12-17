@@ -90,8 +90,8 @@ def test_tiny_llama_conditioning_is_float_equivalent():
     assert all(width % 16 == 0 and width >= 5632 for width in widths) and len(set(widths)) <= 2
 
 
-@pytest.mark.parametrize("format", ["fp32", "int8"])
-def test_tiny_llama_ordered_attention_replays_cache_recurrence(tmp_path, format):
+@pytest.mark.parametrize(("format", "rotary"), [("fp32", "framework"), ("int8", "framework"), ("int8", "static_table")])
+def test_tiny_llama_ordered_attention_replays_cache_recurrence(tmp_path, format, rotary):
     pytest.importorskip("transformers")
     if format == "int8":
         pytest.importorskip("torchao")
@@ -111,6 +111,14 @@ def test_tiny_llama_ordered_attention_replays_cache_recurrence(tmp_path, format)
     prefill, decode = load_workload("tiny_llama", options).build()
     assert prefill.module.lm.config._attn_implementation != "m2m_ordered_fp32"
     options.append("attention_arithmetic=ordered_fp32")
+    if rotary == "static_table":
+        options.append("rotary_arithmetic=static_table")
+        table = load_workload("tiny_llama", options).build()[0].module.lm.model.rotary_emb
+        framework = prefill.module.lm.model.rotary_emb
+        sample = torch.empty((), dtype=torch.float32)
+        for positions in (torch.arange(5).reshape(1, 5), torch.tensor([[4]])):
+            assert all(torch.equal(left, right) for left, right in
+                       zip(table(sample, positions), framework(sample, positions), strict=True))
     if format == "int8":
         from m2m.quantize.recipe import RecipeError
 
@@ -133,6 +141,8 @@ def test_tiny_llama_ordered_attention_replays_cache_recurrence(tmp_path, format)
         directory = bundle / program["dir"]
         module = parse_module((directory / "model.mlir").read_text())
         assert sum(op.name == "math.fma" for op in module.walk()) == 4
+        if rotary == "static_table":
+            assert not {"math.sin", "math.cos"} & {op.name for op in module.walk()}
         if format == "int8":
             assert program["quantization"]["integer_contractions"] > 0
         executables.append(torch.export.load(directory / "source.pt2").module())

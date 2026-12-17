@@ -18,6 +18,7 @@ calibration_tokens = ""         # [segments, tokens] input_ids .npz; "" = a seed
 calibration_segments = 128      # segments of the seeded random corpus
 calibration_decode_stride = 1   # decode calibrates on every stride-th step of each continuation
 attention_arithmetic = "framework"  # "ordered_fp32" explicitly orders both FP32 attention contractions
+rotary_arithmetic = "framework"     # "static_table" freezes source coefficients for the declared cache capacity
 
 [params.checkpoint]
 id = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"

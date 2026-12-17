@@ -36,3 +36,10 @@ execution. Use a recipe without the optional static-head attention rewrite
 with this profile. The recipe's static weight quantization still applies to
 the projection layers. Compare session logits against the original FP32 model
 and verify the compiled recurrence against this quantized source.
+
+`--set rotary_arithmetic=static_table` evaluates the source's FP32 sine and
+cosine once for every position in the authored cache capacity. Both phases
+gather the resulting constants by position. This keeps the same coefficients
+across native math libraries, including when small cache differences could
+change a later INT8 code. The profile requires input-independent rotary
+frequencies and is specific to the declared cache extent.

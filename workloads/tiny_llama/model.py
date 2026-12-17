@@ -127,6 +127,26 @@ class Decode(_CacheStage):
         return self._run(input_ids, torch.arange(input_ids.shape[1]) + position[0:1])
 
 
+class _StaticRotaryEmbedding(nn.Module):
+    """Freeze the framework's rotary coefficients for every valid cache position."""
+
+    def __init__(self, rotary: nn.Module, capacity: int) -> None:
+        super().__init__()
+        if rotary.rope_type != "default":
+            raise ValueError("static rotary coefficients require input-independent frequencies")
+        # The rotary function uses its activation only to determine dtype and device.
+        positions = torch.arange(capacity).reshape(1, capacity)
+        sample = rotary.inv_freq.new_empty(())
+        cosine, sine = rotary(sample, positions)
+        self.register_buffer("cosine", cosine.squeeze(0).contiguous())
+        self.register_buffer("sine", sine.squeeze(0).contiguous())
+
+    def forward(self, x: torch.Tensor, position_ids: torch.Tensor):
+        cosine = nn.functional.embedding(position_ids, self.cosine)
+        sine = nn.functional.embedding(position_ids, self.sine)
+        return cosine.to(dtype=x.dtype), sine.to(dtype=x.dtype)
+
+
 def _ordered_llama_attention(module, query, key, value, attention_mask, *, dropout, scaling, **kwargs):
     from m2m.ordered_math import ordered_attention
 
@@ -219,6 +239,11 @@ def build(params: dict, *, seed: int) -> list[Program]:
     lm = _language_model(params, seed)
     prefill_tokens, decode_tokens = int(params["prefill_tokens"]), int(params["decode_tokens"])
     capacity = prefill_tokens + decode_tokens
+    rotary = params.get("rotary_arithmetic", "framework")
+    if rotary == "static_table":
+        lm.model.rotary_emb = _StaticRotaryEmbedding(lm.model.rotary_emb, capacity)
+    elif rotary != "framework":
+        raise ValueError("rotary_arithmetic must be 'framework' or 'static_table'")
     corpus = _corpus(params, int(lm.config.vocab_size), seed)
     with torch.no_grad():
         statistics = corpus[:int(params["conditioning"]["statistics_segments"]), :prefill_tokens]
