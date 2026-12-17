@@ -29,6 +29,7 @@ import torch
 from torch import nn
 from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 from transformers.cache_utils import Cache, StaticLayer
+from transformers.models.llama.modeling_llama import repeat_kv
 
 from m2m.workload import Program
 
@@ -126,6 +127,38 @@ class Decode(_CacheStage):
         return self._run(input_ids, torch.arange(input_ids.shape[1]) + position[0:1])
 
 
+def _ordered_llama_attention(module, query, key, value, attention_mask, *, dropout, scaling, **kwargs):
+    from m2m.ordered_math import ordered_attention
+
+    if module.training or dropout != 0.0:
+        raise ValueError("ordered_fp32 attention requires inference without dropout")
+    if attention_mask is None or attention_mask.ndim != 4:
+        raise ValueError("ordered_fp32 attention requires its full additive mask")
+    if kwargs.get("position_bias") is not None:
+        raise ValueError("ordered_fp32 attention requires position bias in the additive mask")
+    keys = repeat_kv(key, module.num_key_value_groups)
+    values = repeat_kv(value, module.num_key_value_groups)
+    output, probabilities = ordered_attention(query, keys, values, attention_mask, scale=scaling)
+    return output.transpose(1, 2).contiguous(), probabilities
+
+
+def _set_attention_arithmetic(lm: nn.Module, arithmetic: str) -> None:
+    if arithmetic == "framework":
+        return
+    if arithmetic != "ordered_fp32":
+        raise ValueError("attention_arithmetic must be 'framework' or 'ordered_fp32'")
+
+    from transformers import AttentionInterface, AttentionMaskInterface
+    from transformers.masking_utils import eager_mask
+
+    name = "m2m_ordered_fp32"
+    AttentionInterface.register(name, _ordered_llama_attention)
+    # The cache stages already pass a 4D mask. Register the same causal mask
+    # semantics for the cache-free forward passes used by conditioning.
+    AttentionMaskInterface.register(name, eager_mask)
+    lm.set_attn_implementation(name)
+
+
 def _language_model(params: dict, seed: int) -> nn.Module:
     layers = int(params["num_hidden_layers"])
     if params["weights"] == "pretrained":
@@ -139,6 +172,7 @@ def _language_model(params: dict, seed: int) -> nn.Module:
     else:
         raise ValueError(f"weights must be 'pretrained' or 'random', got {params['weights']!r}")
     lm = lm.to(torch.float32).eval()
+    _set_attention_arithmetic(lm, params.get("attention_arithmetic", "framework"))
     # An untied output projection owns its own weight (no tied-parameter swap during export).
     lm.lm_head.weight = nn.Parameter(lm.lm_head.weight.detach().clone())
     return lm

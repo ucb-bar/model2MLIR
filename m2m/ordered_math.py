@@ -54,3 +54,20 @@ def ordered_matmul(lhs: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
 @ordered_matmul.register_fake
 def _ordered_matmul_fake(lhs, rhs):
     return lhs.new_empty(_input_shape(lhs, rhs))
+
+
+def ordered_attention(query, key, value, additive_mask, *, scale):
+    """Run inference attention with ordered FP32 contractions and row softmax.
+
+    Query, key and value have matching batch/head axes. The additive mask
+    broadcasts over the scores. Rows of all negative infinity have zero
+    probabilities, as in scaled dot-product attention.
+    """
+    if additive_mask is not None and additive_mask.dtype != torch.float32:
+        raise ValueError("ordered_attention requires an FP32 additive attention mask")
+    scores = ordered_matmul(query, key.transpose(-2, -1)) * scale
+    if additive_mask is not None:
+        scores = scores + additive_mask
+    empty = torch.amax(scores, dim=-1, keepdim=True) == float("-inf")
+    probabilities = torch.where(empty, 0.0, torch.softmax(scores, dim=-1))
+    return ordered_matmul(probabilities, value), probabilities

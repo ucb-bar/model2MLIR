@@ -27,3 +27,12 @@ HF_HOME=... m2m capture tiny_llama --format int8 --recipe tests/fixtures/recipes
     --set calibration_tokens=tokens.npz --out out/tiny_llama/int8
 m2m capture tiny_llama --format int8 --set weights=random --set num_hidden_layers=2 --out out/tiny_llama/small
 ```
+
+`--set attention_arithmetic=ordered_fp32` authors both attention contractions
+with an ascending-K FP32 fused multiply-add in prefill and decode. The
+default uses the framework's attention. The ordered profile is a distinct
+source program and applies to conditioning, calibration, and captured
+execution. Use a recipe without the optional static-head attention rewrite
+with this profile. The recipe's static weight quantization still applies to
+the projection layers. Compare session logits against the original FP32 model
+and verify the compiled recurrence against this quantized source.

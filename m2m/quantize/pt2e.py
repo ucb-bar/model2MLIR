@@ -327,6 +327,10 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
 
     model.eval()
     exported = source.module() if source is not None else torch.export.export(model, tuple(example_inputs)).module()
+    if (recipe.body.get("dynamic") and any(
+        str(node.target) == "m2m_math.ordered_matmul.default" for node in exported.graph.nodes
+    )):
+        raise RecipeError("dynamic activation contractions cannot replace explicit ordered_matmul arithmetic")
     padding = normalize_conv2d_padding(exported)
     spelled = spell_attention(exported) if ACTIVATION_CONTRACTION in recipe.families else []
     tensors = [t for t in example_inputs if isinstance(t, torch.Tensor)]

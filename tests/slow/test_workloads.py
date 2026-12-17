@@ -88,3 +88,55 @@ def test_tiny_llama_conditioning_is_float_equivalent():
     assert torch.equal(positions2, positions)
     widths = [layer.mlp.down_proj.in_features for layer in conditioned.module.lm.model.layers]
     assert all(width % 16 == 0 and width >= 5632 for width in widths) and len(set(widths)) <= 2
+
+
+@pytest.mark.parametrize("format", ["fp32", "int8"])
+def test_tiny_llama_ordered_attention_replays_cache_recurrence(tmp_path, format):
+    pytest.importorskip("transformers")
+    if format == "int8":
+        pytest.importorskip("torchao")
+        import torch.ao.quantization.fx._decomposed
+
+    import torch
+
+    from m2m.ir.text import parse_module
+    from m2m.workload import load_workload
+
+    options = [
+        "weights=random", "num_hidden_layers=2", "prefill_tokens=3", "decode_tokens=2",
+        "calibration_segments=2", "config.hidden_size=32", "config.intermediate_size=64",
+        "config.num_attention_heads=4", "config.num_key_value_heads=2", "config.vocab_size=61",
+        "conditioning.split_ratio=0", "conditioning.smooth_groups=[]", "conditioning.width_buckets=0",
+    ]
+    prefill, decode = load_workload("tiny_llama", options).build()
+    assert prefill.module.lm.config._attn_implementation != "m2m_ordered_fp32"
+    options.append("attention_arithmetic=ordered_fp32")
+    bundle = capture("tiny_llama", format=format, out=tmp_path / "bundle", overrides=options, keep_exports=True)
+    manifest = validate_bundle(bundle)
+    assert manifest["bindings"] == [
+        {"from": {"program": "prefill", "result": i}, "to": {"program": "decode", "input": i}}
+        for i in (1, 2)
+    ]
+
+    executables = []
+    for program in manifest["programs"]:
+        directory = bundle / program["dir"]
+        module = parse_module((directory / "model.mlir").read_text())
+        assert sum(op.name == "math.fma" for op in module.walk()) == 4
+        if format == "int8":
+            assert program["quantization"]["integer_contractions"] > 0
+        executables.append(torch.export.load(directory / "source.pt2").module())
+    tokens = torch.cat((prefill.inputs[0], decode.inputs[0], torch.tensor([[37]])), dim=1)
+
+    with torch.no_grad():
+        _, cache, positions = executables[0](tokens[:, :3])
+        assert tuple(cache.shape) == (2, 2, 1, 2, 5, 8)
+        assert torch.equal(positions, torch.full_like(positions, 3))
+        assert torch.count_nonzero(cache[..., 3:, :]) == 0
+        for index in (3, 4):
+            last_cache = cache
+            _, cache, positions = executables[1](tokens[:, index:index + 1], cache, positions)
+            assert torch.equal(positions, torch.full_like(positions, index + 1))
+            assert torch.equal(cache[..., :index, :], last_cache[..., :index, :])
+            assert torch.count_nonzero(cache[..., index, :]) > 0
+            assert torch.count_nonzero(cache[..., index + 1:, :]) == 0
