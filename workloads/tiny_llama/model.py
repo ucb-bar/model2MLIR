@@ -253,5 +253,6 @@ def build(params: dict, *, seed: int) -> list[Program]:
             _logits, cache, position = prefill(prefill_input)
         token = stream[:, prefill_tokens:prefill_tokens + 1].clone()
         programs.append(Program("decode", decode, (token, cache, position), calibration=decode_calibration,
-                                bindings={1: ("prefill", 1), 2: ("prefill", 2)}))
+                                bindings={1: ("prefill", 1), 2: ("prefill", 2)},
+                                feedback_bindings={1: ("decode", 1), 2: ("decode", 2)}))
     return programs

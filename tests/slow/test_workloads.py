@@ -123,6 +123,10 @@ def test_tiny_llama_ordered_attention_replays_cache_recurrence(tmp_path, format)
         {"from": {"program": "prefill", "result": i}, "to": {"program": "decode", "input": i}}
         for i in (1, 2)
     ]
+    assert manifest["feedback_bindings"] == [
+        {"from": {"program": "decode", "result": i}, "to": {"program": "decode", "input": i}}
+        for i in (1, 2)
+    ]
 
     executables = []
     for program in manifest["programs"]:

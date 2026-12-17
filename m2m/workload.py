@@ -42,8 +42,9 @@ class Program:
 
     ``bindings`` maps an input position to the ``(program, result index)`` that supplies it
     when the programs run in sequence. An input bound to an earlier program is replaced by
-    that program's floating-point output; a binding to the program itself (recurrent state)
-    is recorded only.
+    that program's floating-point output. ``feedback_bindings`` maps the input to a result
+    of the same program for later invocations. A self-binding in ``bindings`` is also
+    accepted as feedback for existing workloads.
     """
 
     name: str
@@ -52,6 +53,7 @@ class Program:
     calibration: Callable[[], Iterable[tuple[Any, ...]]] | None = None
     bindings: dict[int, tuple[str, int]] = field(default_factory=dict)
     source_results: tuple[tuple[str, int], ...] = ()
+    feedback_bindings: dict[int, tuple[str, int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -79,10 +81,20 @@ class Workload:
         if not programs or len(set(names)) != len(names):
             raise ValueError(f"workload {self.name} must build uniquely named programs, got {names}")
         for position, program in enumerate(programs):
-            for index, (source, _result) in program.bindings.items():
-                if source not in names[:position + 1] or not 0 <= index < len(program.inputs):
-                    raise ValueError(f"{program.name}: input {index} is bound to {source!r}, "
-                                     "which is not this or an earlier program")
+            for field in ("bindings", "feedback_bindings"):
+                edges = getattr(program, field)
+                for index, (source, result) in edges.items():
+                    if source not in names[:position + 1]:
+                        raise ValueError(f"{program.name}: input {index} is bound to {source!r}, "
+                                         "which is not this or an earlier program")
+                    if field == "feedback_bindings" and source != program.name:
+                        raise ValueError(f"{program.name}: a feedback binding must stay in one phase")
+                    if (type(index) is not int or not 0 <= index < len(program.inputs)
+                            or type(result) is not int or result < 0):
+                        raise ValueError(f"{program.name}: binding names an invalid result {result} or input {index}")
+            if any(index in program.feedback_bindings and source == program.name
+                   for index, (source, _) in program.bindings.items()):
+                raise ValueError(f"{program.name}: duplicate feedback binding")
         return programs
 
 

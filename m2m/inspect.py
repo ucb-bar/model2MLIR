@@ -192,10 +192,11 @@ def _report(bundle: dict[str, Any], programs: dict[str, Any]) -> str:
             f"(commit `{bundle['m2m'].get('git_commit')}`)",
             f"- seed {workload['seed']}, params `{json.dumps(workload['params'], sort_keys=True)}`",
             "- environment " + ", ".join(f"{k} {v}" for k, v in bundle["environment"].items()), ""]
-    if bundle.get("bindings"):
-        out += ["## Bindings", "", _table([(f"{b['from']['program']} result {b['from']['result']}",
-                                           f"{b['to']['program']} input {b['to']['input']}")
-                                          for b in bundle["bindings"]], ("from", "to")), ""]
+    for field, title in (("bindings", "Bindings"), ("feedback_bindings", "Feedback bindings")):
+        if edges := bundle.get(field):
+            out += [f"## {title}", "", _table([(f"{b['from']['program']} result {b['from']['result']}",
+                                               f"{b['to']['program']} input {b['to']['input']}")
+                                              for b in edges], ("from", "to")), ""]
     if quantization:
         out += ["## Quantization", "",
                 f"- recipe `{quantization['recipe']['schema']}` sha256 `{quantization['recipe']['sha256'][:16]}`"

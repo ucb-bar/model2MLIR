@@ -525,6 +525,8 @@ def _bind_inputs(program: Any, float_outputs: dict[str, list[np.ndarray]]) -> No
     for index, (source, result) in sorted(program.bindings.items()):
         if source == program.name:
             continue  # recurrent state: the program's own example input is the initial value
+        if result >= len(float_outputs[source]):
+            raise CaptureError(f"{program.name}: {source} does not return bound result {result}")
         value = torch.as_tensor(float_outputs[source][result]).clone()
         expected = inputs[index]
         if value.dtype != expected.dtype or value.shape != expected.shape:
@@ -572,7 +574,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    programs, bindings, float_goldens, timing = [], [], {}, {}
+    programs, bindings, feedback_bindings, float_goldens, timing = [], [], [], {}, {}
     started = time.perf_counter()
     built = workload.build(seed=seed)
     timing["build_s"] = round(time.perf_counter() - started, 3)
@@ -585,8 +587,10 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     for program in built:
         clock = time.perf_counter()
         _bind_inputs(program, float_goldens)
-        bindings += [{"from": {"program": source, "result": result}, "to": {"program": program.name, "input": index}}
-                     for index, (source, result) in sorted(program.bindings.items())]
+        for records, edges in ((bindings, program.bindings), (feedback_bindings, program.feedback_bindings)):
+            records.extend({"from": {"program": source, "result": result},
+                            "to": {"program": program.name, "input": index}}
+                           for index, (source, result) in sorted(edges.items()))
         module = program.module
         executable = module
         replay_inputs = program.inputs
@@ -707,6 +711,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                "quant_dialect": "quant_ext (m2m.ir.quant)" if loaded_recipe else None},
         "programs": programs,
         "bindings": bindings,
+        **({"feedback_bindings": feedback_bindings} if feedback_bindings else {}),
         "timing": timing,
     })
     validate_bundle(staging, allow_opaque=allow_opaque, dialects=dialects)

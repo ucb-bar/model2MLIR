@@ -83,6 +83,72 @@ def test_capture_is_deterministic(bundles, tmp_path):
     assert first == second
 
 
+def test_binding_validation_checks_live_ports(bundles, tmp_path):
+    import copy
+    import shutil
+
+    root = tmp_path / "binding-bundle"
+    shutil.copytree(bundles["fp32"], root)
+    manifest_path = root / "bundle.json"
+    manifest = json.loads(manifest_path.read_text())
+    producer, = manifest["programs"]
+    consumer = copy.deepcopy(producer)
+    consumer["name"] = "decode"
+    manifest["programs"].append(consumer)
+    source_input = next(row for row in producer["arguments"] if row["kind"] == "input")
+    differing_result = producer["results"][0]
+    assert source_input["shape"] != differing_result["shape"]
+
+    def edge(source):
+        return {"from": {"program": source, "result": 0}, "to": {"program": "decode", "input": 0}}
+
+    for table in ("bindings", "feedback_bindings"):
+        malformed = copy.deepcopy(manifest)
+        malformed[table] = [edge("decode")]
+        manifest_path.write_text(json.dumps(malformed))
+        with pytest.raises(BundleError, match="feeds input"):
+            validate_bundle(root)
+    manifest["feedback_bindings"] = [edge(producer["name"])]
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(BundleError, match="must stay in one phase"):
+        validate_bundle(root)
+
+
+def test_capture_keeps_initial_and_feedback_producers_separate(tmp_path):
+    workload = tmp_path / "state"
+    workload.mkdir()
+    (workload / "workload.toml").write_text(
+        'schema = "m2m.workload"\nname = "state"\nentry = "model:build"\n')
+    (workload / "model.py").write_text("""
+import torch
+from m2m.workload import Program
+
+class Step(torch.nn.Module):
+    def forward(self, value):
+        return value + 1
+
+def build(params, *, seed):
+    inputs = (torch.zeros((2, 3), dtype=torch.int32),)
+    return [Program("init", Step(), inputs),
+            Program("step", Step(), inputs, bindings={0: ("init", 0)},
+                    feedback_bindings={0: ("step", 0)})]
+""".lstrip())
+    root = capture(workload, format="fp32", out=tmp_path / "bundle")
+    manifest = validate_bundle(root)
+    initial, = manifest["bindings"]
+    feedback, = manifest["feedback_bindings"]
+    assert initial["from"]["program"] == "init" and feedback["from"]["program"] == "step"
+    assert initial["to"] == feedback["to"] == {"program": "step", "input": 0}
+    path = root / "bundle.json"
+    manifest["bindings"].append(feedback)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(BundleError, match="duplicates a feedback source"):
+        validate_bundle(root)
+    del manifest["feedback_bindings"]
+    path.write_text(json.dumps(manifest))
+    assert validate_bundle(root)["bindings"][-1] == feedback
+
+
 def test_retained_export_replays_the_deployed_graph(tmp_path):
     import torch
     from m2m.api import convert

@@ -57,6 +57,7 @@ unique and consecutive from zero in each program.
 | `ir` | `level` `"linalg-on-tensors"`, `form` `"generic"`, `quant_dialect` |
 | `programs[]` | one entry per program, in execution order (below) |
 | `bindings[]` | data flow between programs (below); empty for a single program |
+| `feedback_bindings[]` | optional output-to-input edges for later invocations of the same program |
 | `timing` | capture wall time in seconds: `build_s`, and per program `reference_and_quantize_s`, `convert_s`, `write_s` |
 
 When importing a contiguous FP32 mean along the innermost axis under the
@@ -108,8 +109,16 @@ another when the programs run in sequence:
 result index and `input` a user-input position. A bound input holds the producer's
 floating-point result (its `reference_fp32.npz` when the producer is quantized, else its
 `outputs.npz`): each stage is captured and checked on the model's own state at that
-point. A binding of a program to itself (recurrent state) is recorded only; the
-program's example input is the initial value.
+point.
+
+An optional `feedback_bindings[]` uses the same fields. Its producer and consumer
+are the same program. During the first invocation a runtime uses the earlier
+producer's live output, or the program's example input when no earlier producer is
+bound. Each later invocation uses the result from the previous invocation. A
+self-binding in `bindings[]` still expresses feedback for older workloads. An
+input can have one initial producer and one feedback producer. Both edges
+require identical producer and consumer dtype and shape. The capture stores its
+usual per-program examples and reference outputs.
 
 ## Rules
 
