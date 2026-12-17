@@ -18,6 +18,7 @@ _LAZY: dict[str, str] = {
     "ConversionError": "m2m.api",
     "ConversionResult": "m2m.api",
     "convert": "m2m.api",
+    "ordered_matmul": "m2m.ordered_math",
 }
 
 __all__ = ["__version__", *_LAZY]

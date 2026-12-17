@@ -158,6 +158,16 @@ export, because the integer golden is computed in PyTorch.
 Floating-point precision follows the source program: an operation PyTorch computes in
 float64 (for example a sinusoidal embedding) stays float64.
 
+Source programs can call `m2m.ordered_matmul(lhs, rhs)` to specify the exact
+evaluation of an FP32 contraction over matrix batches. Batch dimensions must
+match, and capture requires static shapes. Each output starts at positive zero
+and iterates over K in ascending order using one round-to-nearest-even FP32
+fused multiply-add per term. The PyTorch operator supplies a CPU reference.
+The MLIR uses a loop-carried `scf.for` accumulator and `math.fma`.
+Ordinary PyTorch matmul and attention retain their existing implementations.
+Use `from m2m import ordered_matmul` to register the operator before loading a saved
+PyTorch export that uses it.
+
 ### Provenance attributes
 
 | Attribute | Meaning |

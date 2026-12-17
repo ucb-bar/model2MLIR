@@ -31,6 +31,7 @@ from xdsl.dialects.tensor import EmptyOp
 from xdsl.ir import Operation, SSAValue
 
 from m2m.ir.float_storage import lower_decode, lower_encode
+from m2m.ordered_math import ordered_matmul_shape
 
 _CONV_LOWERINGS = ("auto", "direct", "grouped_direct", "im2col")
 _CONV_LOWERING: contextvars.ContextVar[str] = contextvars.ContextVar("conv_lowering", default="auto")
@@ -1643,6 +1644,46 @@ def decompose_bmm(operands, meta, node_name):
         _attach_region_id(op, rid)
         op.attributes["prov.family"] = StringAttr("matmul")
     return DecompResult(ops=ops, result=result, region_ids=[rid], pattern_hint="batch_matmul")
+
+
+def decompose_ordered_matmul(operands, _meta, _node_name):
+    """Use an explicit loop-carried accumulator over ascending K."""
+    from xdsl.dialects.arith import ConstantOp
+    from xdsl.dialects.builtin import FloatAttr, IndexType, f32
+    from xdsl.dialects.linalg.ops import IndexOp
+    from xdsl.dialects.math import FmaOp
+    from xdsl.dialects.scf import ForOp, YieldOp
+    from xdsl.dialects.tensor import ExtractOp
+    from xdsl.ir import Block
+
+    lhs, rhs = operands
+    a, b = _shape_of(lhs), _shape_of(rhs)
+    if a is None or b is None or _t_elem(lhs) != f32 or _t_elem(rhs) != f32:
+        raise ValueError("ordered_matmul requires ranked FP32 operands")
+    if any(dim < 0 for dim in (*a, *b)):
+        raise ValueError("ordered_matmul requires static MLIR operand shapes")
+    shape = ordered_matmul_shape(tuple(a), tuple(b))
+
+    def dot(_args, _element):
+        indices = [IndexOp(axis) for axis in range(len(shape))]
+        batch = [index.result for index in indices[:-2]]
+        row, col = (index.result for index in indices[-2:])
+        lower, upper, step = (ConstantOp.from_int_and_width(n, IndexType()) for n in (0, a[-1], 1))
+        zero = ConstantOp(FloatAttr(0.0, f32), f32)
+        body = Block(arg_types=[IndexType(), f32])
+        k, acc = body.args
+        left = ExtractOp(lhs, [*batch, row, k], f32)
+        right = ExtractOp(rhs, [*batch, k, col], f32)
+        fused = FmaOp(left, right, acc)
+        body.add_ops([left, right, fused, YieldOp(fused.result)])
+        loop = ForOp(lower, upper, step, [zero.result], body)
+        return [*indices, lower, upper, step, zero, loop], loop.results[0]
+
+    ops, result = _elementwise([], TensorType(f32, shape), dot)
+    rid = _next_region_id("ordered_matmul")
+    for op in ops:
+        _attach_region_id(op, rid)
+    return DecompResult(ops=ops, result=result, region_ids=[rid], pattern_hint="ordered_matmul")
 
 
 def decompose_int_mm(operands, meta, node_name):
@@ -7882,6 +7923,7 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten.square.default": decompose_square,
     "aten.scaled_dot_product_attention.default": decompose_scaled_dot_product_attention,
     "aten._scaled_dot_product_attention_math.default": decompose_scaled_dot_product_attention,
+    "m2m_math.ordered_matmul.default": decompose_ordered_matmul,
     "aten.chunk.default": decompose_chunk,
     "aten.unbind.int": decompose_unbind,
     "aten.repeat_interleave.self_int": decompose_repeat_interleave,
