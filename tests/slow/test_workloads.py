@@ -111,6 +111,12 @@ def test_tiny_llama_ordered_attention_replays_cache_recurrence(tmp_path, format)
     prefill, decode = load_workload("tiny_llama", options).build()
     assert prefill.module.lm.config._attn_implementation != "m2m_ordered_fp32"
     options.append("attention_arithmetic=ordered_fp32")
+    if format == "int8":
+        from m2m.quantize.recipe import RecipeError
+
+        competing = json.loads((RECIPES / PROTOCOL["tiny_llama"]).read_text())
+        with pytest.raises(RecipeError, match="cannot replace explicit ordered_matmul arithmetic"):
+            capture("tiny_llama", format=format, out=tmp_path / "conflict", overrides=options, recipe=competing)
     bundle = capture("tiny_llama", format=format, out=tmp_path / "bundle", overrides=options, keep_exports=True)
     manifest = validate_bundle(bundle)
     assert manifest["bindings"] == [
