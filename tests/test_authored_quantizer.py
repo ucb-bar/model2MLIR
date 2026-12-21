@@ -118,3 +118,85 @@ def test_registered_custom_op_is_a_direct_replacement():
     exported = torch.export.export(deployed, inputs)
     assert any(node.target == torch.ops.m2m_authored_test.product.default for node in exported.graph.nodes)
     torch.testing.assert_close(exported.module()(*inputs)[0], reference(*inputs[:2], None))
+
+
+@torch.library.custom_op("m2m_authored_test::encode", mutates_args=())
+def encode(value: torch.Tensor, exponent: int) -> tuple[torch.Tensor, torch.Tensor]:
+    return value * 2.0 ** -exponent, torch.tensor(exponent, dtype=torch.int32)
+
+
+@encode.register_fake
+def _encode_fake(value, exponent):
+    return torch.empty_like(value), value.new_empty((), dtype=torch.int32)
+
+
+@torch.library.custom_op("m2m_authored_test::relu_bf16", mutates_args=())
+def relu_bf16(value: torch.Tensor) -> torch.Tensor:
+    return torch.relu(value)
+
+
+@relu_bf16.register_fake
+def _relu_fake(value):
+    return torch.empty_like(value)
+
+
+def encode_bf16(value, exponent):
+    return (value * 2.0 ** -exponent).bfloat16(), torch.full((), exponent, dtype=torch.int32)
+
+
+class TwoSites(torch.nn.Module):
+    def forward(self, x, y):
+        a, a_exp = encode(x, 1)
+        b, b_exp = encode(y, 2)
+        return torch.relu(a), a_exp, torch.relu(b), b_exp
+
+
+def test_custom_multi_result_sites_keep_lineage_through_save_and_load(tmp_path):
+    inputs = (torch.randn(4, 8), torch.randn(4, 8))
+    source = torch.export.export(TwoSites(), inputs)
+    rules = [
+        AuthoredRule(torch.ops.m2m_authored_test.encode.default, encode_bf16, lambda _: None, "encode",
+                     (torch.bfloat16, torch.int32)),
+        # The fake result follows its operand, so this rule sees each refreshed `getitem`.
+        AuthoredRule(torch.ops.aten.relu.default, relu_bf16, lambda _: None, "relu", torch.bfloat16),
+    ]
+    deployed, sites = rewrite(source, AuthoredQuantizer(rules))
+
+    assert [(site["site"], site["status"]) for site in sites] == [
+        ("encode", "replaced"), ("encode_1", "replaced"), ("relu", "replaced"), ("relu_1", "replaced")]
+    for site in sites[:2]:
+        replacement = next(node for node in deployed.graph.nodes if node.name == site["replacement"])
+        results = sorted(replacement.users, key=lambda node: node.args[1])
+        assert [node.meta["val"].dtype for node in results] == [torch.bfloat16, torch.int32]
+        assert all(node.meta["custom"]["m2m_lineage"] == [site["site"]] for node in results)
+
+    torch.export.save(torch.export.export(deployed, inputs), tmp_path / "authored.pt2")
+    loaded = torch.export.load(tmp_path / "authored.pt2")
+    # Export guards each dtype conversion with a result-free metadata check that carries no custom metadata.
+    calls = [node for node in loaded.graph.nodes if node.op == "call_function"
+             and node.target is not torch.ops.aten._assert_tensor_metadata.default]
+    assert all(len(node.meta["custom"]["m2m_lineage"]) == 1 for node in calls)
+    lineage = {node.meta["custom"]["m2m_lineage"][0] for node in calls}
+    assert lineage == {site["site"] for site in sites}
+    assert sum(node.target == torch.ops.m2m_authored_test.relu_bf16.default for node in calls) == 2
+    actual = loaded.module()(*inputs)
+    expected = [torch.relu((inputs[0] / 2).bfloat16()), torch.tensor(1, dtype=torch.int32),
+                torch.relu((inputs[1] / 4).bfloat16()), torch.tensor(2, dtype=torch.int32)]
+    for value, wanted in zip(actual, expected, strict=True):
+        torch.testing.assert_close(value, wanted, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("rule", "reason"),
+    [
+        (AuthoredRule(torch.ops.m2m_authored_test.encode.default, lambda value, exponent: value,
+                      lambda _: None, "encode"), "must return torch.float32"),
+        (AuthoredRule(torch.ops.m2m_authored_test.encode.default, encode_bf16, lambda _: None, "encode",
+                      torch.bfloat16), "must return torch.bfloat16"),
+        (AuthoredRule(torch.ops.aten.relu_.default, torch.relu, lambda _: None, "relu"), "functional overload"),
+    ],
+)
+def test_authored_rule_refuses_inconsistent_custom_results(rule, reason):
+    inputs = (torch.randn(4, 8), torch.randn(4, 8))
+    with pytest.raises(ValueError, match=reason):
+        rewrite(torch.export.export(TwoSites(), inputs), AuthoredQuantizer([rule]))

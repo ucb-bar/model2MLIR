@@ -86,11 +86,12 @@ and a block that does not run along `k` are refused by name. Convolutions stay i
 ## Authored numerical contracts
 
 An operation whose encoding or accumulation has no matching affine recipe can
-use `m2m.quantize.authored.AuthoredQuantizer`. The caller binds an exact ATen
-overload, an operand-admission check, and a callable or PyTorch module that
-implements the selected contract. The callable must support FakeTensor with
-the same output shape and device as the original operation. A different output
-dtype must be declared explicitly.
+use `m2m.quantize.authored.AuthoredQuantizer`. The caller binds an exact
+functional overload, ATen or custom, an operand-admission check, and a callable
+or PyTorch module that implements the selected contract. The callable must
+support FakeTensor with the same output shapes and devices as the original
+operation, including each result of a multi-result overload. A different output
+dtype must be declared explicitly, one per result.
 
 ```python
 from m2m.quantize.authored import AuthoredQuantizer, AuthoredRule, rewrite

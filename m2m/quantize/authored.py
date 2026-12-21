@@ -1,5 +1,6 @@
 """Apply explicit numerical contracts that TorchAO's affine quantizer cannot express."""
 
+import operator
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -9,25 +10,25 @@ from torch._subclasses.fake_tensor import FakeTensor
 from torch.fx import GraphModule, Node, map_arg
 from torchao.quantization.pt2e.quantizer import QuantizationAnnotation, Quantizer
 
-from m2m.coverage import seed_lineage, signature
+from m2m.coverage import carry_lineage, seed_lineage, signature
 from m2m.export import copy_exported_program
 
 
 @dataclass(frozen=True)
 class AuthoredRule:
-    """Bind an exact ATen overload to an authored, exportable tensor operation.
+    """Bind an exact functional overload to an authored, exportable tensor operation.
 
     `check` returns a refusal reason or `None` after checking operand metadata
     against the bound contract. A replacement takes the original operation's
-    arguments and must preserve its output shape. Specify `result_dtype` to
-    declare an intentional output dtype change.
+    arguments and must preserve its output shapes. Specify `result_dtype`, one
+    per result, to declare an intentional output dtype change.
     """
 
     operator: torch._ops.OpOverload
-    replacement: Callable[..., torch.Tensor]
+    replacement: Callable[..., torch.Tensor | tuple[torch.Tensor, ...]]
     check: Callable[[Node], str | None]
     name: str
-    result_dtype: torch.dtype | None = None
+    result_dtype: torch.dtype | tuple[torch.dtype, ...] | None = None
 
 
 class AuthoredQuantizer(Quantizer):
@@ -41,9 +42,9 @@ class AuthoredQuantizer(Quantizer):
         self._rules = {}
         for rule in rules:
             if not isinstance(rule.operator, torch._ops.OpOverload):
-                raise ValueError(f"{rule.operator}: specify an exact ATen overload")
-            if rule.operator.namespace != "aten" or rule.operator._schema.is_mutable:
-                raise ValueError(f"{rule.operator}: authored rules require a functional ATen overload")
+                raise ValueError(f"{rule.operator}: specify an exact overload")
+            if rule.operator._schema.is_mutable:
+                raise ValueError(f"{rule.operator}: authored rules require a functional overload")
             if rule.operator in self._rules:
                 raise ValueError(f"multiple authored rules for {rule.operator}")
             self._rules[rule.operator] = rule
@@ -70,8 +71,9 @@ class AuthoredQuantizer(Quantizer):
 
     @staticmethod
     def _refusal(node: Node, rule: AuthoredRule) -> str | None:
-        if not isinstance(node.meta.get("val"), FakeTensor):
-            return "the source must have one tensor result with export metadata"
+        results = _results(node.meta.get("val"))
+        if not results or not all(isinstance(result, FakeTensor) for result in results):
+            return "every source result must be a tensor with export metadata"
         if node.meta.get("quantization_annotation") is not None:
             return "the site already has a TorchAO annotation"
         return rule.check(node)
@@ -104,16 +106,20 @@ class AuthoredQuantizer(Quantizer):
 
             args = map_arg(node.args, lambda operand: operand.meta["val"])
             kwargs = map_arg(node.kwargs, lambda operand: operand.meta["val"])
-            with source_value.fake_mode, torch.no_grad():
+            sources = _results(source_value)
+            with sources[0].fake_mode, torch.no_grad():
                 actual = operation(*args, **kwargs)
-            dtype = rule.result_dtype or source_value.dtype
-            if (not isinstance(actual, FakeTensor) or actual.fake_mode is not source_value.fake_mode
-                    or actual.shape != source_value.shape or actual.dtype != dtype
-                    or actual.device != source_value.device):
-                raise ValueError(
-                    f"{node.name}: {rule.name} must return {dtype}{list(source_value.shape)} "
-                    f"on {source_value.device}, got {signature(actual)}"
-                )
+            dtypes = rule.result_dtype or tuple(source.dtype for source in sources)
+            dtypes = dtypes if isinstance(dtypes, tuple) else (dtypes,)
+            results = _results(actual)
+            if (isinstance(actual, tuple | list) != isinstance(source_value, tuple | list)
+                    or len(results) != len(sources) or len(dtypes) != len(sources) or not all(
+                        isinstance(result, FakeTensor) and result.fake_mode is source.fake_mode
+                        and result.shape == source.shape and result.dtype == dtype and result.device == source.device
+                        for result, source, dtype in zip(results, sources, dtypes))):
+                expected = ", ".join(f"{dtype}{list(source.shape)} on {source.device}"
+                                     for source, dtype in zip(sources, dtypes))
+                raise ValueError(f"{node.name}: {rule.name} must return {expected}, got {signature(actual)}")
             with model.graph.inserting_before(node):
                 if isinstance(operation, torch.nn.Module):
                     target = f"_m2m_authored_{node.name}"
@@ -129,7 +135,16 @@ class AuthoredQuantizer(Quantizer):
             report["result"] = signature(actual)
             node.replace_all_uses_with(replacement)
             model.graph.erase_node(node)
+            for user in replacement.users:
+                # Later rules check the rewritten operands of each selected result.
+                if user.target is operator.getitem:
+                    user.meta["val"] = results[user.args[1]]
+                    carry_lineage(user, replacement)
         return sites
+
+
+def _results(value):
+    return tuple(value) if isinstance(value, tuple | list) else (value,)
 
 
 def rewrite(
@@ -141,13 +156,13 @@ def rewrite(
     its CPU execution and MLIR. A refusal is visible in the returned report.
     """
     graph = copy_exported_program(source)
-    seed_lineage(graph)
+    seed_lineage(graph, extra_targets={str(overload) for overload in quantizer._rules})
     model = quantizer.annotate(graph.module())
     quantizer.validate(model)
     sites = quantizer._materialize(model)
     if not any(site["status"] == "replaced" for site in sites):
         reasons = [site["reason"] for site in sites]
-        raise ValueError(f"no candidate matched an authored quantization rule: {reasons or 'no matching ATen overload'}")
+        raise ValueError(f"no candidate matched an authored quantization rule: {reasons or 'no matching overload'}")
     model.graph.lint()
     model.recompile()
     return model, sites

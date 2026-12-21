@@ -62,10 +62,10 @@ def original_sites(exported, *, extra_targets=()):
     return rows
 
 
-def seed_lineage(exported):
-    """Label the original ATen calls before the graph is handed to TorchAO."""
-    sites = original_sites(exported)
-    for _, node, site in _call_sites(exported):
+def seed_lineage(exported, extra_targets=()):
+    """Label the original ATen calls, and any named custom calls, before the graph is rewritten."""
+    sites = original_sites(exported, extra_targets=extra_targets)
+    for _, node, site in _call_sites(exported, extra_targets):
         carry_lineage(node, origin=site)
     return list(sites.values())
 
