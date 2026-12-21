@@ -200,3 +200,43 @@ def test_authored_rule_refuses_inconsistent_custom_results(rule, reason):
     inputs = (torch.randn(4, 8), torch.randn(4, 8))
     with pytest.raises(ValueError, match=reason):
         rewrite(torch.export.export(TwoSites(), inputs), AuthoredQuantizer([rule]))
+
+
+class Scales(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("left", torch.tensor(2.0))
+        self.register_buffer("right", torch.tensor(4.0))
+
+    def forward(self, x):
+        return x * self.left, x * self.right
+
+
+class Literal(torch.nn.Module):
+    def __init__(self, value):
+        super().__init__()
+        self.value = value
+
+    def forward(self, x, scale):
+        return x * self.value
+
+
+def literal_scale(node):
+    return Literal(float(node.graph.owning_module.get_buffer(node.args[1].target)))
+
+
+def test_bound_sites_close_over_their_own_parameters():
+    inputs = (torch.randn(4, 8),)
+    rule = AuthoredRule(torch.ops.aten.mul.Tensor, None, lambda _: None, "literal", bind=literal_scale)
+    deployed, sites = rewrite(torch.export.export(Scales(), inputs), AuthoredQuantizer([rule]))
+    exported = torch.export.export(deployed, inputs)
+
+    products = [node for node in exported.graph.nodes if node.target is torch.ops.aten.mul.Tensor]
+    assert [(node.args[1], node.meta["custom"]["m2m_lineage"]) for node in products] == [
+        (2.0, [sites[0]["site"]]), (4.0, [sites[1]["site"]])]
+    assert all(not node.users for node in exported.graph.nodes if node.name in ("b_left", "b_right"))
+
+
+def test_a_rule_needs_a_replacement_or_bind():
+    with pytest.raises(ValueError, match="require a replacement or bind"):
+        AuthoredQuantizer([AuthoredRule(torch.ops.aten.matmul.default, None, admitted, "neither")])

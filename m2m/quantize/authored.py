@@ -21,14 +21,18 @@ class AuthoredRule:
     `check` returns a refusal reason or `None` after checking operand metadata
     against the bound contract. A replacement takes the original operation's
     arguments and must preserve its output shapes. Specify `result_dtype`, one
-    per result, to declare an intentional output dtype change.
+    per result, to declare an intentional output dtype change. `bind`, if
+    given, returns the operation for one admitted site in place of
+    `replacement`, which may then be `None`, so each site can close over its
+    own frozen parameters.
     """
 
     operator: torch._ops.OpOverload
-    replacement: Callable[..., torch.Tensor | tuple[torch.Tensor, ...]]
+    replacement: Callable[..., torch.Tensor | tuple[torch.Tensor, ...]] | None
     check: Callable[[Node], str | None]
     name: str
     result_dtype: torch.dtype | tuple[torch.dtype, ...] | None = None
+    bind: Callable[[Node], Callable[..., torch.Tensor | tuple[torch.Tensor, ...]]] | None = None
 
 
 class AuthoredQuantizer(Quantizer):
@@ -45,6 +49,8 @@ class AuthoredQuantizer(Quantizer):
                 raise ValueError(f"{rule.operator}: specify an exact overload")
             if rule.operator._schema.is_mutable:
                 raise ValueError(f"{rule.operator}: authored rules require a functional overload")
+            if rule.replacement is None and rule.bind is None:
+                raise ValueError(f"{rule.operator}: authored rules require a replacement or bind")
             if rule.operator in self._rules:
                 raise ValueError(f"multiple authored rules for {rule.operator}")
             self._rules[rule.operator] = rule
@@ -96,13 +102,13 @@ class AuthoredQuantizer(Quantizer):
             if report["status"] == "refused":
                 continue
             rule = self._rules[node.target]
-            operation = rule.replacement
-            if isinstance(operation, CustomOpDef):
-                # FX stores the registered dispatcher overload as its callable.
-                operation = operation._opoverload
             source_value = node.meta["val"]
             if (reason := rule.check(node)) is not None:
                 raise ValueError(f"{node.name}: {rule.name} does not accept the rewritten operands: {reason}")
+            operation = rule.replacement if rule.bind is None else rule.bind(node)
+            if isinstance(operation, CustomOpDef):
+                # FX stores the registered dispatcher overload as its callable.
+                operation = operation._opoverload
 
             args = map_arg(node.args, lambda operand: operand.meta["val"])
             kwargs = map_arg(node.kwargs, lambda operand: operand.meta["val"])

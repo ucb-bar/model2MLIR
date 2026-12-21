@@ -91,7 +91,9 @@ functional overload, ATen or custom, an operand-admission check, and a callable
 or PyTorch module that implements the selected contract. The callable must
 support FakeTensor with the same output shapes and devices as the original
 operation, including each result of a multi-result overload. A different output
-dtype must be declared explicitly, one per result.
+dtype must be declared explicitly, one per result. When each site closes over
+its own frozen parameters, the rule gives `bind`, which receives the admitted
+node and returns that site's operation in place of `replacement`.
 
 ```python
 from m2m.quantize.authored import AuthoredQuantizer, AuthoredRule, rewrite
