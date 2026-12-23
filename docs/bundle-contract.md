@@ -213,4 +213,18 @@ Provider rules receive available source IDs in `_original_sites`. Site records i
 `m2m coverage [BUNDLE ...]` writes the installed ATen registry, capture digests and observed call sites as JSON. With the `coverage` extra installed, `m2m probe-aten mm addmm bmm --limit 2 --out SAMPLES` exports upstream PyTorch OpInfo examples and records failed and opaque conversions alongside successes.
 ## Reduced-precision operands
 
-FP8 E4M3FN, FP8 E5M2, and BF16 tensors keep their dtype and byte pattern in safetensors. `m2m.ir.float_storage.encode` and `decode` can also carry FP4 E2M1, FP6 E2M3 or E3M2, FP8, and E8M0 scale codes as one `i8` per logical element. The importer emits the exact scalar float type inside `linalg.generic`. Packing pairs into nibbles, fitting LUTs, and computing block scales are policies for the selected target. Its frontend supplies those policies before export.
+FP8 E4M3FN, FP8 E5M2, and BF16 tensors keep their dtype and byte pattern in safetensors. `m2m.ir.float_storage.encode` and `decode` can also carry FP4 E2M1, FP6 E2M3 or E3M2, FP8, and E8M0 scale codes as one `i8` per logical element. The importer emits the exact scalar float type inside `linalg.generic`. Packing pairs into nibbles and fitting LUTs are policies for the selected target. Its frontend supplies those policies before export.
+
+A matrix product of encoded operands is one `linalg.generic` whose operand types name the formats. With block scales it has the loops `(m, n, block, k)` and four inputs: the elements of A and B, split into blocks along `k`, and one `f8E8M0FNU` scale per block of each:
+
+```mlir
+%c = linalg.generic {
+    indexing_maps = [(m, n, b, k) -> (m, b, k), (m, n, b, k) -> (n, b, k),
+                     (m, n, b, k) -> (m, b), (m, n, b, k) -> (n, b), (m, n, b, k) -> (m, n)],
+    iterator_types = [parallel, parallel, reduction, reduction]}
+  ins(%a, %b, %a_scales, %b_scales :
+      tensor<32x3x32xf4E2M1FN>, tensor<32x3x32xf4E2M1FN>, tensor<32x3xf8E8M0FNU>, tensor<32x3xf8E8M0FNU>)
+  outs(%zero : tensor<32x32xf32>)
+```
+
+The body extends every input to `f32`, multiplies each element by its scale, and adds the product. The sum is rounded once to the result format. Without scales the operation has the usual `(m, n, k)` loops and two inputs. Batched products put the batch loops first. A product whose K is not a multiple of the block is padded with zeros. An operand that is computed at run time is encoded by one reduction for the largest magnitude of each block, one elementwise operation for its scale, and one for its elements (`divf`, clamp to the largest finite value, `truncf`).

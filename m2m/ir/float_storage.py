@@ -59,6 +59,17 @@ def _decode_fake(codes, format):
     return torch.empty_like(codes, dtype=torch.float32)
 
 
+def round_ops(value, format):
+    """Scalar ops rounding one f32 to the element type, saturating at its largest finite value."""
+    f32 = builtin.f32
+    limit = max(x for x in _values(format)[:1 << (FORMATS[format]().bitwidth - 1)].tolist() if x < float("inf"))
+    lo = arith.ConstantOp(builtin.FloatAttr(-limit, f32), f32)
+    hi = arith.ConstantOp(builtin.FloatAttr(limit, f32), f32)
+    maximum = arith.MaximumfOp(value, lo.result)
+    minimum = arith.MinimumfOp(maximum.result, hi.result)
+    return [lo, hi, maximum, minimum, arith.TruncFOp(minimum.result, FORMATS[format]())]
+
+
 def lower_codes(operands, meta, _name, *, encode):
     """Use scalar truncf/extf and bitcasts in a shape-preserving linalg.generic."""
     from m2m.ir.decompositions import DecompResult, _elementwise
@@ -76,14 +87,9 @@ def lower_codes(operands, meta, _name, *, encode):
     result_type = builtin.TensorType(byte if encode else f32, source.type.get_shape())
 
     def narrow(args, _):
-        limit = max(x for x in _values(format)[:1 << (element.bitwidth - 1)].tolist() if x < float("inf"))
-        lo = arith.ConstantOp(builtin.FloatAttr(-limit, f32), f32)
-        hi = arith.ConstantOp(builtin.FloatAttr(limit, f32), f32)
-        maximum = arith.MaximumfOp(args[0], lo.result)
-        minimum = arith.MinimumfOp(maximum.result, hi.result)
-        cast = arith.TruncFOp(minimum.result, element)
-        word = arith.BitcastOp(cast.result, bits)
-        ops = [lo, hi, maximum, minimum, cast, word]
+        ops = round_ops(args[0], format)
+        word = arith.BitcastOp(ops[-1].results[0], bits)
+        ops.append(word)
         if bits != byte:
             ops.append(arith.ExtUIOp(word.result, byte))
         return ops, ops[-1].results[0]
