@@ -41,7 +41,7 @@ from m2m.export import copy_exported_program, export_module, is_exported_program
 from m2m.inspect import census
 from m2m.workload import Workload, load_workload
 
-FORMATS = ("fp32", "int8", "as_authored")
+FORMATS = ("fp32", "int8", "as_authored", "policy")
 
 # These ATen schemas omit writes to the running statistics.
 _RUNNING_STAT_WRITES = {
@@ -515,6 +515,17 @@ def quantize_program(
     return integer, record, golden, conversion_goldens
 
 
+def _apply_policy(program: Any, policy: Any, source: Any) -> tuple[Any, dict[str, Any], list[np.ndarray], Any]:
+    """Quantize every matrix product to the formats a ``format_policy`` names, and record its outputs."""
+    from m2m.quantize.formats import quantize
+
+    calibration = None if program.calibration is None else list(itertools.islice(program.calibration(), 100))
+    quantized, report = quantize(program.module, program.inputs, policy, calibration=calibration, source=source)
+    golden, conversions, refinement = _conversion_outputs(quantized, program.inputs)
+    record = {"sites": report["sites"], "int8_conversions": len(conversions), "int8_conversion_refinement": refinement}
+    return quantized, record, golden, conversions or None
+
+
 def _bind_inputs(program: Any, float_outputs: dict[str, list[np.ndarray]]) -> None:
     """Replace each input bound to an earlier program by that program's floating-point output.
 
@@ -556,13 +567,19 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     out = Path(out)
     if out.exists():
         raise CaptureError(f"{out} exists; captures never overwrite a bundle")
-    loaded_recipe = None
+    loaded_recipe = policy = None
     if format == "int8":
         from m2m.quantize import load_recipe
 
         loaded_recipe = load_recipe(recipe)
+    elif format == "policy":
+        from m2m.quantize.formats import Policy
+
+        if recipe is None:
+            raise CaptureError("--format policy needs the format_policy file in --recipe")
+        policy = Policy(recipe)
     elif recipe is not None:
-        raise CaptureError("a recipe applies only to --format int8")
+        raise CaptureError("a recipe applies only to --format int8 or policy")
 
     capability = _check_cpu_capability(workload)
     torch.set_num_threads(1)
@@ -578,8 +595,8 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
     timing["build_s"] = round(time.perf_counter() - started, 3)
     for program in built:
         if is_exported_program(program.module):
-            if loaded_recipe is not None:
-                raise CaptureError(f"{program.name}: int8 calibration requires an nn.Module")
+            if loaded_recipe is not None or policy is not None:
+                raise CaptureError(f"{program.name}: quantization requires an nn.Module")
             if all(source == program.name for source, _ in program.bindings.values()):
                 _check_saved_program(program.name, program.module, program.inputs, decompositions or {})
     for program in built:
@@ -619,7 +636,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                 if format != "as_authored":
                     raise CaptureError("a saved deployed export with conversion marks requires as_authored capture")
                 record = {"int8_conversions": len(conversion_goldens), "int8_conversion_refinement": refinement}
-        if loaded_recipe is not None:
+        if loaded_recipe is not None or policy is not None:
             from m2m.coverage import framework_bindings, seed_lineage
 
             original = export_module(module, program.inputs)
@@ -631,9 +648,12 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
                 def record_pt2e(code: str) -> None:
                     fx["torchao.fx.py"] = code
 
-            quantized, record, quantized_golden, conversion_goldens = quantize_program(
-                program, loaded_recipe, source=original, record_pt2e=record_pt2e,
-            )
+            if policy is not None:
+                quantized, record, quantized_golden, conversion_goldens = _apply_policy(program, policy, original)
+            else:
+                quantized, record, quantized_golden, conversion_goldens = quantize_program(
+                    program, loaded_recipe, source=original, record_pt2e=record_pt2e,
+                )
             del original
             if quantized is not None:
                 module, golden, reference = quantized, quantized_golden, float_outputs
@@ -695,6 +715,10 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         (staging / "recipe.json").write_text(json.dumps(loaded_recipe.body, indent=1, sort_keys=True) + "\n")
         quantization = {"recipe": {"path": "recipe.json", "schema": loaded_recipe.body["schema"],
                                    "sha256": loaded_recipe.sha256}}
+    elif policy is not None:
+        path = staging / "recipe.json"
+        path.write_text(json.dumps(policy.body, indent=1) + "\n")  # the order of the alternatives matters
+        quantization = {"recipe": {"path": path.name, "schema": policy.body["schema"], "sha256": sha256(path)}}
     write_manifest(staging, {
         "m2m": {"version": __version__, "git_commit": _git_commit()},
         "environment": {"torch_build": str(torch.__version__), "packages": _environment(workload), "cpu_capability": capability,
@@ -704,7 +728,7 @@ def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
         "format": format,
         "quantization": quantization,
         "ir": {"level": "linalg-on-tensors", "form": "generic",
-               "quant_dialect": "quant_ext (m2m.ir.quant)" if loaded_recipe else None},
+               "quant_dialect": "quant_ext (m2m.ir.quant)" if loaded_recipe or policy else None},
         "programs": programs,
         "bindings": bindings,
         "timing": timing,
