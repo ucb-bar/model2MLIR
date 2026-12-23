@@ -30,6 +30,7 @@ from xdsl.dialects.linalg import MatmulOp, TransposeOp
 from xdsl.dialects.tensor import EmptyOp
 from xdsl.ir import Operation, SSAValue
 
+from m2m.ir.block_scaled import lower_block_encode, lower_matmul
 from m2m.ir.float_storage import lower_decode, lower_encode
 
 _CONV_LOWERINGS = ("auto", "direct", "grouped_direct", "im2col")
@@ -7835,6 +7836,8 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten.view.dtype": decompose_view_dtype,
     "m2m_float.encode.default": lower_encode,
     "m2m_float.decode.default": lower_decode,
+    "m2m_float.block_encode.default": lower_block_encode,
+    "m2m_float.matmul.default": lower_matmul,
     "aten.unsqueeze.default": decompose_unsqueeze,
     "aten.lstm.input": decompose_lstm,
     "aten.pixel_shuffle.default": decompose_pixel_shuffle,
