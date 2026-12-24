@@ -7,6 +7,7 @@ whose operand types name the format, with the scales as separate operands.
 """
 
 from math import frexp, isfinite
+from struct import pack, unpack
 
 import torch
 from xdsl.dialects import arith, builtin, math, tensor
@@ -19,12 +20,41 @@ from m2m.ir.float_storage import FORMATS, _encode, decode, round_ops
 
 SCALE = "f8E8M0FNU"
 _BIAS, _LARGEST_CODE = 127, 254
+_MANTISSA = 23  # of an f32
+SCALE_MODES = ("floor", "ceil", "even", "rceil")
 
 
-def largest_exponent(element: str) -> int:
-    """The exponent of the element type's largest finite value: the OCP choice of ``peak_exponent``."""
+def scale_rule(element: str, mode: str = "rceil", max_exp: int | None = None,
+               max_pos: float | None = None) -> tuple[int, int]:
+    """How the scale of a block follows from its largest magnitude, as ``(carry, offset)``.
+
+    The modes are TorchAO's ``ScaleCalculationMode``, and ``rceil`` is the default of its MX inference config::
+
+        floor   2**(floor(log2(peak)) - max_exp)             the OCP rule
+        ceil    2**(ceil(log2(peak)) - max_exp)
+        even    floor, after rounding the peak to the element's mantissa
+        rceil   2**ceil(log2(peak / max_pos))
+
+    ``max_exp`` and ``max_pos`` describe the largest finite value of the element type. A smaller one leaves headroom
+    for the products. All modes come down to one step on the f32 word of the peak: add ``carry`` to it, take the
+    exponent field, and subtract ``offset``.
+    """
+    if mode not in SCALE_MODES:
+        raise ValueError(f"unknown scale mode {mode!r}; TorchAO has {', '.join(SCALE_MODES)}")
+    if (max_exp if mode == "rceil" else max_pos) is not None:
+        raise ValueError(f"scale mode {mode} takes {'max_pos' if mode == 'rceil' else 'max_exp'}")
     kind = FORMATS[element]()
-    return frexp(max(filter(isfinite, map(kind.decode_bits, range(1 << kind.bitwidth)))))[1] - 1
+    values = [abs(value) for value in map(kind.decode_bits, range(1 << kind.bitwidth)) if isfinite(value)]
+    fraction = (1 << _MANTISSA) - 1
+    if mode == "rceil":
+        limit = max(values) if max_pos is None else max_pos
+        if not 2.0**-126 <= limit < 2.0**128:
+            raise ValueError(f"max_pos must be a positive normal f32, got {limit}")
+        word, = unpack("<I", pack("<f", limit))
+        return fraction - (word & fraction), (word >> _MANTISSA) - _BIAS
+    bits = len({value for value in values if 1 <= value < 2}).bit_length() - 1  # of the mantissa
+    carry = {"floor": 0, "ceil": fraction, "even": 1 << (_MANTISSA - bits - 1)}[mode]
+    return carry, frexp(max(values))[1] - 1 if max_exp is None else max_exp
 
 
 def _blocks(value, axis, block):
@@ -34,12 +64,12 @@ def _blocks(value, axis, block):
 
 
 @torch.library.custom_op("m2m_float::block_encode", mutates_args=())
-def _block_encode(value: torch.Tensor, element: str, axis: int, block: int, peak_exponent: int,
+def _block_encode(value: torch.Tensor, element: str, axis: int, block: int, carry: int, offset: int,
                   smallest_peak: float) -> tuple[torch.Tensor, torch.Tensor]:
     groups = _blocks(value.float(), axis, block).contiguous()
     peak = groups.abs().amax(-1).clamp_min(smallest_peak)
     # The exponent field of an f32 is floor(log2) + 127 for every normal value.
-    codes = ((peak.view(torch.int32) >> 23) - peak_exponent).clamp(0, _LARGEST_CODE)
+    codes = ((peak.view(torch.int32) + carry >> _MANTISSA) - offset).clamp(0, _LARGEST_CODE)
     scaled = groups / torch.exp2((codes - _BIAS).float()).unsqueeze(-1)
     packed = _encode(scaled, element).flatten(-2)[..., :value.shape[axis]]
     return packed.transpose(axis, -1).contiguous(), codes.to(torch.int8).transpose(axis, -1).contiguous()
@@ -52,20 +82,18 @@ def _scales_shape(shape, axis, block):
 
 
 @_block_encode.register_fake
-def _block_encode_fake(value, element, axis, block, peak_exponent, smallest_peak):
+def _block_encode_fake(value, element, axis, block, carry, offset, smallest_peak):
     return (value.new_empty(value.shape, dtype=torch.int8),
             value.new_empty(_scales_shape(value.shape, axis, block), dtype=torch.int8))
 
 
-def block_encode(value, element, axis, block, peak_exponent=None, smallest_peak=2.0**-126):
+def block_encode(value, element, axis, block, smallest_peak=2.0**-126, **scale):
     """Scale each block by a power of two and round its elements, saturating at the largest finite value.
 
-    The scale puts the block's largest magnitude in ``[2**peak_exponent, 2**(peak_exponent + 1))``. The default is
-    the OCP rule, which uses the element's whole range. A lower exponent leaves headroom for the products.
+    ``scale`` is what :func:`scale_rule` takes.
     """
     torch._assert_async(torch.isfinite(value).all(), "floating encoding requires finite lanes")
-    exponent = largest_exponent(element) if peak_exponent is None else peak_exponent
-    return _block_encode(value, element, axis, block, exponent, smallest_peak)
+    return _block_encode(value, element, axis, block, *scale_rule(element, **scale), smallest_peak)
 
 
 @torch.library.custom_op("m2m_float::block_decode", mutates_args=())
@@ -163,7 +191,7 @@ def lower_block_encode(operands, meta, _name):
     """Peak of each block, its scale from the exponent field, then the rounded elements."""
     from m2m.ir.decompositions import DecompResult, _cast_tensor, _next_region_id, _attach_region_id, _zero_acc
 
-    _, element, axis, block, peak_exponent, smallest_peak = meta["_fx_args"]
+    _, element, axis, block, carry, offset, smallest_peak = meta["_fx_args"]
     f32, i32 = builtin.f32, builtin.i32
     source, = operands
     shape = list(source.type.get_shape())
@@ -194,14 +222,17 @@ def lower_block_encode(operands, meta, _name):
         least = arith.ConstantOp(builtin.FloatAttr(smallest_peak, f32), f32)
         floor = arith.MaximumfOp(args[0], least.result)
         word = arith.BitcastOp(floor.result, i32)
-        width, shift, low, high = map(constant, (23, peak_exponent, 0, _LARGEST_CODE))
-        field = arith.ShRUIOp(word.result, width.result)
+        width, shift, low, high = map(constant, (_MANTISSA, offset, 0, _LARGEST_CODE))
+        rounding = [constant(carry)] if carry else []
+        rounding += [arith.AddiOp(word.result, rounding[0].result)] if carry else []
+        field = arith.ShRUIOp((rounding or [word])[-1].result, width.result)
         code = arith.SubiOp(field.result, shift.result)
         above = arith.MaxSIOp(code.result, low.result)
         clamped = arith.MinSIOp(above.result, high.result)
         byte = arith.TruncIOp(clamped.result, builtin.i8)
         typed = arith.BitcastOp(byte.result, FORMATS[SCALE]())
-        return [least, floor, word, width, shift, low, high, field, code, above, clamped, byte, typed], typed.result
+        return [least, floor, word, width, shift, low, high, *rounding, field, code, above, clamped, byte,
+                typed], typed.result
 
     empty = tensor.EmptyOp([], builtin.TensorType(FORMATS[SCALE](), scales_shape))
     identity = list(range(dims - 1))

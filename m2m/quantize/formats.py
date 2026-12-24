@@ -60,7 +60,7 @@ class Encoding:
     """How one operand is stored: an element type, and one power-of-two scale per ``block`` elements along K."""
     element: str
     block: int | None = None
-    peak_exponent: int | None = None
+    scale: tuple[int, int] | None = None  # from block_scaled.scale_rule
     smallest_peak: float = 2.0**-126
 
 
@@ -130,13 +130,17 @@ class Policy:
                     "observer": encode.get("observer", "histogram") if role == "a" else "minmax"}
         if record["kind"] != "floating" or _encoding(record) not in ELEMENTS:
             raise FormatError(f"{name}: no element type for {_encoding(record)}")
-        if set(encode) - {"peak_exponent", "smallest_peak"} or (scale is None and encode):
+        if set(encode) - {"mode", "max_exp", "max_pos", "smallest_peak"} or (scale is None and encode):
             raise FormatError(f"{name}: unknown encoding options {sorted(encode)}")
         if scale is None:
             return Encoding(ELEMENTS[_encoding(record)])
         if _encoding(scale["type"]) != _SCALE or scale["type"]["signed"] or size is None or sizes[free] != 1:
             raise FormatError(f"{name}: expected one E8M0 scale per block along the contraction index")
-        return Encoding(ELEMENTS[_encoding(record)], size, **encode)
+        smallest, element = encode.pop("smallest_peak", 2.0**-126), ELEMENTS[_encoding(record)]
+        try:
+            return Encoding(element, size, block_scaled.scale_rule(element, **encode), smallest)
+        except ValueError as error:
+            raise FormatError(f"{name}: {error}") from None
 
     def choose(self, layer: str) -> str:
         """The choice for a layer, by its module path: the first alternative with a matching pattern, or the default."""
@@ -171,11 +175,8 @@ class EncodeObserver(ObserverBase):
                 codes = graph.call_function(float_storage._encode._opoverload, (wide, how.element))
                 value = graph.call_function(float_storage.decode._opoverload, (codes, how.element))
             else:
-                exponent = how.peak_exponent
-                if exponent is None:
-                    exponent = block_scaled.largest_exponent(how.element)
                 pair = graph.call_function(block_scaled._block_encode._opoverload, (
-                    source, how.element, self.axis, how.block, exponent, how.smallest_peak))
+                    source, how.element, self.axis, how.block, *how.scale, how.smallest_peak))
                 codes, scales = (graph.call_function(operator.getitem, (pair, i)) for i in (0, 1))
                 value = graph.call_function(block_scaled.block_decode._opoverload,
                                             (codes, scales, how.element, self.axis, how.block))
