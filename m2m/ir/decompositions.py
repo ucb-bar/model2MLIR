@@ -967,7 +967,7 @@ def decompose_permute(
         elem = operand_type.element_type
         result_type = TensorType(elem, result_shape)
         empty = _make_empty(result_type)
-        perm = DenseArrayBase.from_list(i64, [int(d) for d in dims])
+        perm = DenseArrayBase.from_list(i64, [int(d) % len(result_shape) for d in dims])
         transpose = _storage_transpose(
             input=operands[0], init=empty.results[0], permutation=perm, result=result_type
         )
