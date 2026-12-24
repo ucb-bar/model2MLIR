@@ -24,6 +24,7 @@ from typing import Any
 
 import torch
 
+from m2m.quantize.rounding import refine
 from m2m.quantize.recipe import (ACTIVATION_CONTRACTION, CONTRACTION, OPERAND_SUM, WINDOW_MEAN, Recipe,
                                  RecipeError, RepeatedObservationSkip, bias_onto_accumulator_grid,
                                  quantization_spec, recipe_operators, spell_attention)
@@ -92,6 +93,7 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
 
     from m2m.quantize import attention
     from m2m.quantize.epilogue import Epilogue
+    from m2m.quantize.interlayer import Interlayer
     from m2m.quantize.placement import DEVICE, admits, decide
 
     body = recipe.body
@@ -239,7 +241,8 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
             super().__init__()
             self.activation = quantization_spec(activation_spec, is_weight=False, eps=eps)
             self.weight = quantization_spec(weight_spec, is_weight=True, eps=eps)
-            self.epilogue = Epilogue(body["epilogue"], activation_spec=self.activation) \
+            self.interlayer = Interlayer(self.activation, eps) if body.get("interlayer") else None
+            self.epilogue = Epilogue(body["epilogue"], activation_spec=self.activation, interlayer=self.interlayer) \
                 if body.get("epilogue") else None
             self.annotated = {CONTRACTION: 0, OPERAND_SUM: 0, WINDOW_MEAN: 0}
             self.refused_by_placement = 0
@@ -264,6 +267,11 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
             nodes = list(graph_module.graph.nodes)
             kept = closable(nodes)
             self.left_in_float = sum(1 for n in nodes if (n.target in sums or n.target in means) and n not in kept)
+            inter = self.interlayer
+            if inter is not None:
+                inter.select([n for n in nodes if n in kept and n.target in sums], self.epilogue.contractions,
+                             quantized_reader)
+                inter.annotate()
             for node in nodes:
                 family = family_of(node)
                 if family in dynamic_families:
@@ -273,6 +281,9 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
                     continue
                 if (node.target in sums or node.target in means) and node not in kept:
                     continue
+                if inter is not None and node in inter.last:
+                    self.annotated[OPERAND_SUM] += 1
+                    continue
                 if node.target in sums:
                     operands = [a for a in node.args[:2] if isinstance(a, torch.fx.Node) and a.op != "get_attr"]
                     node.meta["quantization_annotation"] = QuantizationAnnotation(
@@ -281,7 +292,8 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
                     continue
                 if node.target in means:
                     node.meta["quantization_annotation"] = QuantizationAnnotation(
-                        input_qspec_map={node.args[0]: self.activation}, _annotated=True)
+                        input_qspec_map={node.args[0]: inter and inter.reads(node.args[0]) or self.activation},
+                        _annotated=True)
                     self.annotated[WINDOW_MEAN] += 1
                     continue
                 if node.target not in targets or len(node.args) < 2:
@@ -357,11 +369,26 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
     with torch.no_grad(), RepeatedObservationSkip(prepared), attention.exact_integer_mm():
         for sample in samples:
             prepared(*_as_input_tuple(sample))
+    policy, weight = recipe.body.get("framework_capture_policy") or {}, recipe.body["weight"]
+    gptq = weight.get("rounding") == "gptq"
+    correct = bool((recipe.body.get("recovery") or {}).get("bias_correction"))
+    refined = steps = None
+    revisited = [_as_input_tuple(s) for s in samples[:policy.get("rounding_samples", len(samples))]]
+    if quantizer.interlayer is not None and quantizer.interlayer.sums:
+        steps = quantizer.interlayer.settle(prepared, revisited)
+    if gptq or correct:
+        refined = refine(prepared, revisited, gptq=gptq, correct_bias=correct,
+                         low=weight["quant_min"], high=weight["quant_max"])
     converted = convert_pt2e(prepared, use_reference_representation=False, fold_quantize=True)
     if record_pt2e is not None:
         record_pt2e(converted.code)
-    epilogue = quantizer.epilogue
+    epilogue, inter = quantizer.epilogue, quantizer.interlayer
+    interlayer = None
+    if inter is not None and inter.sums:
+        interlayer = {"shared_steps": steps, "narrowed_branches": inter.narrow_branches(converted, epilogue.sites)}
     island = epilogue.finish(converted, recipe.body.get("float_island")) if epilogue is not None else None
+    if inter is not None:
+        interlayer = {**(interlayer or {}), **inter.restate_sums(converted)}
     bias = bias_onto_accumulator_grid(converted) \
         if recipe.body["bias_domain"] == "accumulator" and epilogue is None else None
     pruned = drop_unused_graph_state(converted)
@@ -382,6 +409,8 @@ def quantize(model: torch.nn.Module, example_inputs: tuple[Any, ...], recipe: Re
                          "sites": [{k: s[k] for k in ("node", "owner", "shapes", "planes", "verification")}
                                    for s in rewritten]},
         "epilogue": epilogue.census() if epilogue is not None else None,
+        "interlayer": interlayer,
+        "weight_refinement": refined,
         "float_island": island,
         "bias_grid": bias,
         "pruned_state_tensors": pruned,

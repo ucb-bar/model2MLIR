@@ -14,16 +14,17 @@ numerical requirement silently. `recipe_sha256`, when present, must equal the co
 | Field | Meaning |
 | --- | --- |
 | `activation` | int8, static, per-tensor, symmetric, `histogram` or `minmax` observer, `quant_min`/`quant_max` |
-| `weight` | int8, static, symmetric, `minmax`, per `tensor` or `channel`; `channels_per_scale` shares one scale over each run of that many output channels (the largest range in the group) |
+| `weight` | int8, static, symmetric, `minmax`, per `tensor` or `channel`; `channels_per_scale` shares one scale over each run of that many output channels (the largest range in the group); `rounding`: `nearest` (default) or `gptq`, which rounds conv2d and linear weights one input at a time and corrects the rest of the row with the calibration inputs' second moment |
 | `families` | `contraction` (required: conv2d, linear and matmuls against a stored weight); `activation_contraction` (matmuls between two run-time activations; needs `dynamic`); `operand_sum`, `window_mean` (an add or mean on the activation grid, only where every reader is a quantized contraction) |
 | `accumulator_dtype` | `int32` |
 | `bias_domain` | `accumulator`: without an epilogue, each bias is rounded onto its accumulator grid `s_x * s_w` (`bias_grid` in `bundle.json`); `float`: left as is |
 | `epilogue` | `integer_epilogue`: each contraction is rewritten as its output path computes it: unit-scale int8 operands, an int32 bias code preloaded into the accumulator, an optional rectifier, one f32 multiplier per output channel, uniform over `columns_per_scale` columns, and at a requantizing exit (every reader quantizes the value anyway) a quantize of scale one |
 | `dynamic` | `dynamic_contractions` with `scales: static_heads`: every placed activation contraction becomes int8 products with one static scale per head, calibrated on the calibration samples; `planes` (`softmax_output`, `softmax_partner`, `operand`, `residual_operand`) carry an operand on up to three int8 planes; `site_agreement` is a per-site bar (cosine and relative RMS error against the float contraction of the site's own operands) the capture refuses to miss |
+| `interlayer` | `integer_interlayer` with `rectified_zero: -128`: residual sums, their rectifiers and the max pool after a contraction stay in int8. The sums a shortcut connects share one step, chosen for the least error of the integer sums themselves. A rectified value is stored as `value / step - 128`, so its clamp is the rectifier; an unpadded contraction that reads it adds the shift to its integer bias. Needs `operand_sum`, an epilogue and full int8 activations |
 | `float_island` | operations held to at least fp32 |
-| `framework_capture_policy` | `calibration_count` (samples observed; 100 when absent) and `observer_epsilon` |
+| `framework_capture_policy` | `calibration_count` (samples observed; 100 when absent), `observer_epsilon`, and `rounding_samples` (how many of them GPTQ, bias correction and the shared steps read; all when absent) |
 | `software_admission` | the operation rows a target admits: a site is quantized only when some row for its family is not contradicted by the observed signature (operand dtype, accumulator dtype, rank, layout, scale granularity) |
-| `recovery` | must be all false |
+| `recovery` | `bias_correction`: add each channel's mean output error on the calibration inputs to its bias; every other step must be false |
 
 Placement: a leaf `Linear` or `Conv` with a weight is a contraction site, a pooling module
 a `window_mean` site; any other leaf module (a normalization, an unknown kind) keeps its
@@ -42,7 +43,7 @@ Anything else is refused with its name, notably the opt-in integer extensions of
 recipe variants: `output_quantization`, `accumulator_residual`, `integer_mean`,
 `operand_sum_grid`, `projection_input_reuse`, `static_planes`, `numerical_selection`, a
 host-float epilogue bias, a native context readout (`dynamic.context_output`), a
-softmax-axis shift (`dynamic.smooth`), GPTQ weight rounding and active `recovery` steps.
+softmax-axis shift (`dynamic.smooth`) and other active `recovery` steps.
 
 ## The protocol recipes
 

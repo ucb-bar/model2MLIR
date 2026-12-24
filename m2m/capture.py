@@ -496,6 +496,11 @@ def quantize_program(
     integer, receipt = integerize_pt2e(quantized, program.inputs)
     if receipt["refusals"]:
         raise CaptureError(f"{program.name}: contractions left in float: {receipt['refusals'][:3]}")
+    if recipe.body.get("interlayer"):
+        from m2m.quantize.interlayer import restate_exits
+
+        columns = recipe.body["epilogue"]["scale"].get("columns_per_scale")
+        stats["interlayer"]["integer_exits"] = restate_exits(integer, columns)
     # The rewrite reads frozen weights and scales directly; their dequantize zero points
     # and any other state no node reads anymore must not become function arguments.
     integer.graph.eliminate_dead_code()

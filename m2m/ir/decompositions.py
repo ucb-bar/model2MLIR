@@ -4111,8 +4111,9 @@ def decompose_max_pool2d(operands, meta, node_name):
     refused until its asymmetric high-edge extension is represented explicitly; emitting a floor
     pool for that case would be a silent semantic error.
     """
-    from xdsl.dialects.arith import CmpfOp, ConstantOp, OrIOp, SelectOp
-    from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, IntegerType
+    import torch
+    from xdsl.dialects.arith import CmpfOp, ConstantOp, MaxSIOp, OrIOp, SelectOp
+    from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, IntegerAttr, IntegerType
     from xdsl.dialects.linalg import GenericOp, IteratorType, IteratorTypeAttr, YieldOp
     from xdsl.dialects.tensor import InsertSliceOp, SplatOp
     from xdsl.ir import Block, Region
@@ -4152,13 +4153,15 @@ def decompose_max_pool2d(operands, meta, node_name):
         return _opaque_decomp("aten_max_pool2d", operands[:1], meta, "pool",
                               pattern_hint="max_pool2d")
     elem = _t_elem(x)
-    if isinstance(elem, IntegerType):
-        # Integer minimum depends on signedness/bit width; add it only with an explicit dtype policy.
+    signed = {torch.int8: 8, torch.int16: 16, torch.int32: 32, torch.int64: 64}
+    integer = isinstance(elem, IntegerType)
+    if integer and signed.get(getattr(primary, "dtype", None)) != elem.width.data:
         return _opaque_decomp("aten_max_pool2d", operands[:1], meta, "pool",
                               pattern_hint="max_pool2d")
 
     ops: list[Operation] = []
-    neg_inf = ConstantOp(FloatAttr(float("-inf"), elem), elem)
+    neg_inf = ConstantOp(IntegerAttr(-(1 << (elem.width.data - 1)), elem) if integer
+                         else FloatAttr(float("-inf"), elem), elem)
     ops.append(neg_inf)
     source = x
     if ph or pw:
@@ -4187,11 +4190,15 @@ def decompose_max_pool2d(operands, meta, node_name):
     # chooses +0 for either zero order and cannot express those semantics.
     # Keep the ordered window scan: the result is intentionally not an
     # associative/reorderable max reduction.
-    is_nan = CmpfOp(block.args[0], block.args[0], "uno")
-    greater = CmpfOp(block.args[0], block.args[2], "ogt")
-    replace = OrIOp(is_nan.result, greater.result)
-    winner = SelectOp(replace.result, block.args[0], block.args[2])
-    block.add_ops([is_nan, greater, replace, winner])
+    if integer:
+        winner = MaxSIOp(block.args[0], block.args[2])
+        block.add_op(winner)
+    else:
+        is_nan = CmpfOp(block.args[0], block.args[0], "uno")
+        greater = CmpfOp(block.args[0], block.args[2], "ogt")
+        replace = OrIOp(is_nan.result, greater.result)
+        winner = SelectOp(replace.result, block.args[0], block.args[2])
+        block.add_ops([is_nan, greater, replace, winner])
     block.add_op(YieldOp(winner.result))
     D = AffineExpr.dimension  # n,c,oh,ow,kh,kw
     pool = GenericOp(

@@ -85,8 +85,10 @@ def _attr(module: Any, target: str) -> Any:
 class Epilogue:
     """One recipe's epilogue: the annotation and the post-conversion rewrite."""
 
-    def __init__(self, block: Mapping[str, Any], *, activation_spec: Any):
+    def __init__(self, block: Mapping[str, Any], *, activation_spec: Any, interlayer: Any = None):
         import torch
+
+        self.interlayer = interlayer
 
         aten = torch.ops.aten
         self.block = check(block)
@@ -144,6 +146,8 @@ class Epilogue:
         exits = self.block["exits"]
         if not exits[REQUANT]:
             return ACCUMULATOR
+        if self.interlayer is not None and last in self.interlayer.pooled:
+            return REQUANT
         readers = self._terminal_readers(last)
         if readers and all(quantized_reader(reader, source) for reader, source in readers):
             return REQUANT
@@ -163,7 +167,8 @@ class Epilogue:
         exit_ = self.exit_of(last, quantized_reader)
         if exit_ == ACCUMULATOR:
             absorbed, last = [], node  # the raw accumulator leaves; the host applies what follows
-        inputs: dict[Any, Any] = {operand: self.activation, kernel: weight_spec}
+        shared = self.interlayer.reads(operand) if self.interlayer is not None else None
+        inputs: dict[Any, Any] = {operand: shared or self.activation, kernel: weight_spec}
         if bias is not None:
             per_channel = weight_spec.qscheme in (torch.per_channel_symmetric, torch.per_channel_affine)
 
@@ -180,6 +185,8 @@ class Epilogue:
                 qscheme=torch.per_channel_symmetric if per_channel else torch.per_tensor_symmetric,
                 ch_axis=0 if per_channel else None)
         output = self.activation if exit_ == REQUANT else None
+        if output is not None and self.interlayer is not None and last in self.interlayer.pooled:
+            output = self.interlayer.shifted
         node.meta["quantization_annotation"] = QuantizationAnnotation(
             input_qspec_map=inputs, output_qspec=output if last is node else None, _annotated=True)
         for member in absorbed:
@@ -230,8 +237,13 @@ class Epilogue:
             raise EpilogueError("the weight is not a dequantized integer")
         s_x = x_dq.args[1]
         s_x = float(_attr(gm, s_x.target)) if isinstance(s_x, torch.fx.Node) else float(s_x)
-        if x_dq.args[2] != 0:
+        shift = x_dq.args[2]
+        if shift != 0 and self.interlayer is None:
             raise EpilogueError("the activation has a zero point the path does not apply")
+        if shift != 0 and node.target == torch.ops.aten.conv2d.default:
+            padding = node.args[4] if len(node.args) > 4 else node.kwargs.get("padding", 0)
+            if any(padding) if isinstance(padding, (list, tuple)) else padding:
+                raise EpilogueError("a padded window reads zeros a shifted activation does not store as zero")
         s_w = w_dq.args[1]
         s_w = (_attr(gm, s_w.target) if isinstance(s_w, torch.fx.Node) else torch.tensor(float(s_w))).detach()
         zero = w_dq.args[2]
@@ -265,6 +277,26 @@ class Epilogue:
             codes = raw.to(torch.int64).reshape(-1)
         elif bias is not None:
             raise EpilogueError("the bias is not on the accumulator grid")
+        quantize, output_zero = None, 0
+        if site["exit"] == REQUANT:
+            users = list(last.users)
+            if len(users) != 1 or users[0].target != q_t:
+                raise EpilogueError("the requantizing exit is not one quantize")
+            quantize = users[0]
+            output_zero = quantize.args[2]
+            if output_zero != 0 and (self.interlayer is None or output_zero != quantize.args[3]):
+                raise EpilogueError("the output has a zero point the path does not apply")
+            multiplier = accumulator_step / float(quantize.args[1])
+        else:
+            multiplier = accumulator_step
+        multiplier = multiplier.to(torch.float32)
+        if shift or output_zero:
+            # A stored activation is shift + x / s_x, and a stored result output_zero + y / s_out.
+            # Both constants join the integer bias, so the path itself sees one plain accumulator.
+            stored = _attr(gm, w_dq.args[0].target).detach().to(torch.int64).reshape(channels, -1)
+            codes = torch.zeros(channels, dtype=torch.int64) if codes is None else codes
+            codes = codes - shift * stored.sum(1)
+            codes = codes + torch.round(output_zero / multiplier.to(torch.float64)).to(torch.int64)
         exact_bound = None
         if codes is not None:
             # The portable contraction carries its accumulator and bias in f32. Adding the bias
@@ -277,19 +309,6 @@ class Epilogue:
             exact_bound = int(channel_bounds.max())
             if exact_bound > F32_EXACT:
                 raise EpilogueError("the biased accumulator exceeds the exact integer range of its f32 carrier")
-        quantize = None
-        if site["exit"] == REQUANT:
-            users = list(last.users)
-            if len(users) != 1 or users[0].target != q_t:
-                raise EpilogueError("the requantizing exit is not one quantize")
-            quantize = users[0]
-            s_out, zero = float(quantize.args[1]), quantize.args[2]
-            if zero != 0:
-                raise EpilogueError("the output has a zero point the path does not apply")
-            multiplier = accumulator_step / s_out
-        else:
-            multiplier = accumulator_step
-        multiplier = multiplier.to(torch.float32)
         columns = self.block["scale"].get("columns_per_scale")
         if isinstance(columns, int) and columns > 0:
             for start in range(0, channels, columns):
@@ -328,6 +347,13 @@ class Epilogue:
         scale_node = constant("scale", multiplier.reshape(shape))
         relu_first = (self.block.get("activation") or {}).get("domain") == "accumulator"
         relus = [n for n in _chain(node, last) if n.target in self.relus]
+        if output_zero and relus:
+            # The clamp at the stored zero is the rectifier. An in-place rectifier must go, not only
+            # lose its readers: it would still overwrite the value the quantize reads.
+            for relu in relus:
+                relu.replace_all_uses_with(relu.args[0])
+                graph.erase_node(relu)
+            relus = []
         anchor = relus[-1] if relus and relu_first else node
         users = list(anchor.users)
         with graph.inserting_after(anchor):

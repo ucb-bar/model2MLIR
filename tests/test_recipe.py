@@ -71,8 +71,8 @@ def test_invalid_fields_are_named(field, value, message):
     (lambda r: r["dynamic"].update(context_output="int8_value_grid"), "context_output"),
     (lambda r: r["dynamic"].update(scales="per_row"), "static_heads"),
     (lambda r: r["dynamic"].update(smooth="softmax_axis"), "smooth"),
-    (lambda r: r["recovery"].update(bias_correction=True), "bias_correction"),
-    (lambda r: r["weight"].update(rounding="gptq"), "rounding"),
+    (lambda r: r["recovery"].update(cross_layer_equalization=True), "cross_layer_equalization"),
+    (lambda r: r["weight"].update(rounding="adaround"), "rounding"),
 ])
 def test_variant_extensions_are_refused_by_name(change, message):
     raw = protocol("tiny_llama")
