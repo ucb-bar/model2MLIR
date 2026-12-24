@@ -11,7 +11,7 @@ import torch
 from xdsl.dialects import builtin
 
 from m2m.api import convert
-from m2m.ir.block_scaled import SCALE, block_decode, block_encode, matmul
+from m2m.ir.block_scaled import SCALE, SCALE_MODES, block_decode, block_encode, matmul
 from m2m.ir.float_storage import decode, encode
 from m2m.ir.text import module_to_text
 
@@ -26,16 +26,20 @@ def _values(*shape):
     return values
 
 
+@pytest.mark.parametrize("mode", ["default", *SCALE_MODES])
 @pytest.mark.parametrize("element", ELEMENTS)
-def test_default_encoding_matches_torchao(element):
+def test_encoding_matches_torchao(element, mode):
+    config = pytest.importorskip("torchao.prototype.mx_formats").MXDynamicActivationMXWeightConfig()
+    scaling = config.scaling_mode if mode == "default" else type(config.scaling_mode)(mode)
     mx = pytest.importorskip("torchao.prototype.mx_formats.mx_tensor")
     names = {"f4E2M1FN": torch.float4_e2m1fn_x2, "f6E2M3FN": "fp6_e2m3", "f6E3M2FN": "fp6_e3m2",
              "f8E4M3FN": torch.float8_e4m3fn, "f8E5M2": torch.float8_e5m2}
     values = _values(4, 96)
-    scales, codes = mx.to_mx(values, names[element], 32)
+    values[1, :32], values[2, :32] = values[1, :32] / values[1, :32].abs().max() * 7, 448.0  # peaks at a limit
+    scales, codes = mx.to_mx(values, names[element], 32, scaling)
     if element == "f4E2M1FN":  # TorchAO packs two codes per byte
         codes = pytest.importorskip("torchao.prototype.mx_formats.kernels").unpack_uint4(codes)
-    ours, factors = block_encode(values, element, -1, 32)
+    ours, factors = block_encode(values, element, -1, 32, **({} if mode == "default" else {"mode": mode}))
     assert torch.equal(decode(factors, SCALE), decode(scales.view(torch.int8).reshape(factors.shape), SCALE))
     assert torch.equal(ours.view(torch.uint8), codes.view(torch.uint8).reshape(ours.shape))
 
@@ -43,13 +47,13 @@ def test_default_encoding_matches_torchao(element):
 @pytest.mark.parametrize("element", ELEMENTS)
 def test_block_edges(element):
     values = torch.zeros(1, 72)
-    values[0, 1], values[0, 32], values[0, 71] = -0.0, 2.0**-140, 3e38
+    values[0, 1], values[0, 32], values[0, 71] = -0.0, 2.0**-140, 2e38
     codes, scales = block_encode(values, element, -1, 32)
     assert scales.shape == (1, 3)  # 72 elements: the last block is padded with zeros
     decoded = block_decode(codes, scales, element, -1, 32)
     assert torch.equal(decoded[0, :32], torch.zeros(32)) and torch.signbit(decoded[0, 1])
     assert torch.isfinite(decoded).all()
-    assert decoded[0, 71] == pytest.approx(3e38, rel=0.34)
+    assert decoded[0, 71] == pytest.approx(2e38, rel=0.34)
     for bad in (float("nan"), float("inf")):
         with pytest.raises(RuntimeError, match="requires finite lanes"):
             block_encode(torch.full((1, 32), bad), element, -1, 32)
@@ -64,8 +68,8 @@ class Product(torch.nn.Module):
         if not self.block:
             return matmul(encode(a, self.element), encode(b, self.element), self.element, self.element, torch.bfloat16,
                           transpose_b=self.transpose_b)
-        left, a_scales = block_encode(a, self.element, -1, self.block, 1)
-        right, b_scales = block_encode(b, self.element, -1 if self.transpose_b else -2, self.block, 1)
+        left, a_scales = block_encode(a, self.element, -1, self.block, mode="floor", max_exp=1)
+        right, b_scales = block_encode(b, self.element, -1 if self.transpose_b else -2, self.block)
         return matmul(left, right, self.element, self.element, torch.bfloat16, a_scales, b_scales, self.block,
                       self.transpose_b)
 
