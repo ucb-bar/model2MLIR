@@ -38,7 +38,8 @@ POLICY = {
         "int8_channel": {"kind": "signed_integer", "bits": 8, "scales": [{"type": F32, "block": [["block", None]]}]},
     },
     "choices": {
-        "mxfp8": {"a": "mxfp8", "b": "mxfp8", "c": "bf16", "axes": ALONG_K, "encode": {"mode": "floor", "max_exp": 1}},
+        "mxfp8": {"a": "mxfp8", "b": "mxfp8", "c": "bf16", "axes": ALONG_K,
+                  "encode": {"a": {"mode": "floor", "max_exp": 1}, "b": {"mode": "rceil", "max_pos": 4.0}}},
         "mxfp4": {"a": "mxfp4", "b": "mxfp4", "c": "bf16", "axes": ALONG_K},
         "fp8": {"a": "fp8", "b": "fp8", "c": "bf16"},
         "int8": {"a": "int8", "b": "int8_channel", "c": "int32", "axes": ALONG_K},
@@ -113,8 +114,9 @@ def test_first_matching_alternative_wins():
 def test_deployed_arithmetic_is_the_named_arithmetic():
     """An independent evaluation of the choice: encode both operands, multiply, round to bf16, add the bias."""
     layer, x = nn.Linear(64, 16), torch.randn(8, 64)
-    deployed, _ = quantize(layer, (x,), policy("mxfp4"))
-    a, a_scales = block_encode(x, "f4E2M1FN", -1, 32)
+    halves = POLICY["choices"]["mxfp4"] | {"encode": {"a": {"mode": "floor", "max_exp": 0}}}   # b keeps the default
+    deployed, _ = quantize(layer, (x,), policy("mxfp4", choices={"mxfp4": halves}))
+    a, a_scales = block_encode(x, "f4E2M1FN", -1, 32, mode="floor", max_exp=0)
     b, b_scales = block_encode(layer.weight.detach(), "f4E2M1FN", -1, 32)
     expected = matmul(a, b, "f4E2M1FN", "f4E2M1FN", torch.bfloat16, a_scales, b_scales, 32, True).float() + layer.bias
     assert torch.equal(deployed(x), expected)
@@ -133,8 +135,11 @@ def test_deployed_arithmetic_is_the_named_arithmetic():
     (policy("x", choices={"x": {"a": "mxfp8", "b": "fp8", "c": "bf16", "axes": ALONG_K}}), "one block size"),
     (policy("x", choices={"x": {"a": "int8", "b": "fp8", "c": "bf16"}}), "operands of one kind"),
     (policy("x", choices={"x": {"a": "mxfp8", "b": "mxfp8", "c": "bf16"}}), "its blocks run along .'block'."),
-    (policy("x", choices={"x": {"a": "mxfp8", "b": "mxfp8", "c": "bf16", "axes": ALONG_K, "encode": {"max_exp": 1}}}),
+    (policy("x", choices={"x": {"a": "mxfp8", "b": "mxfp8", "c": "bf16", "axes": ALONG_K,
+                            "encode": {"b": {"max_exp": 1}}}}),
      "mxfp8: scale mode rceil takes max_pos"),
+    (policy("x", choices={"x": {"a": "mxfp8", "b": "mxfp8", "c": "bf16", "axes": ALONG_K, "encode": {"max_exp": 1}}}),
+     "encode has the options of a and those of b"),
     (policy("x", choices={"x": {"a": "fp8", "b": "fp8", "c": "bf16"}},
             formats=POLICY["formats"] | {"fp8": POLICY["formats"]["fp8"] | {"codebook": {"index_bits": 4}}}),
      "codebooks"),
