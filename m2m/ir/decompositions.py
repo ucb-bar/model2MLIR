@@ -763,6 +763,44 @@ def _arith_build2(float_name: str, int_name: str):
     return build
 
 
+def _scaled_build2(float_name: str, int_name: str, meta: dict[str, Any]):
+    """``_arith_build2`` for ``add`` and ``sub``, whose second operand is multiplied by ``alpha``.
+
+    ``alpha`` is keyword-only in the Tensor overloads and argument 2 of the Scalar overloads. The
+    product is rounded to the result type before the addition, as ATen's scalar kernels round it."""
+    combine = _arith_build2(float_name, int_name)
+    alpha = meta.get("_fx_kwargs", {}).get("alpha", _fx_arg(meta, 2, 1))
+    if alpha == 1:
+        return combine
+
+    def build(args, out_elem):
+        scale_ops, scaled = _scale_scalar(args[1], alpha, out_elem)
+        ops, result = combine([args[0], scaled], out_elem)
+        return [*scale_ops, *ops], result
+
+    return build
+
+
+def _scale_scalar(value, factor, elem):
+    """``value * factor`` inside a scalar body, as ``(ops, ssa)``. A factor of 1 emits nothing.
+
+    For booleans every nonzero factor is true; truncating it to one bit would make 2 false."""
+    from xdsl.dialects.arith import ConstantOp, MulfOp, MuliOp
+    from xdsl.dialects.builtin import FloatAttr, IntegerAttr, IntegerType, i1
+
+    if elem == i1:
+        factor = int(factor != 0)
+    if factor == 1:
+        return [], value
+    if isinstance(elem, IntegerType):
+        constant = ConstantOp(IntegerAttr(factor, elem, truncate_bits=True))
+        product = MuliOp(value, constant.result)
+    else:
+        constant = ConstantOp(FloatAttr(float(factor), elem))
+        product = MulfOp(value, constant.result)
+    return [constant, product], product.result
+
+
 def _un_build(op_cls):
     def build(args, out_elem):
         op = op_cls(args[0])
@@ -839,11 +877,13 @@ def decompose_add_tensor(
     meta: dict[str, Any],
     node_name: str,
 ) -> DecompResult:
-    """Decompose aten.add.Tensor(a, b) -> element-wise add.
+    """Decompose aten.add.Tensor(a, b, alpha) -> element-wise ``a + alpha * b``.
 
     Handles the (tensor, scalar) form by materialising the scalar as a
-    1-element constant tensor of the result dtype.
+    1-element constant tensor of the result dtype. Adding booleans is a logical or:
+    a one-bit integer add would wrap ``True + True`` to False.
     """
+    from xdsl.dialects.builtin import i1
     from xdsl.dialects.func import CallOp
 
     val: Any = meta["val"]
@@ -852,7 +892,8 @@ def decompose_add_tensor(
 
     from xdsl.dialects.arith import AddfOp
 
-    real = _binary_elementwise(operands, meta, "add", _arith_build2("AddfOp", "AddiOp"))
+    int_op = "OrIOp" if elem == i1 else "AddiOp"
+    real = _binary_elementwise(operands, meta, "add", _scaled_build2("AddfOp", int_op, meta))
     if real is not None:
         return real
 
@@ -1249,13 +1290,15 @@ def decompose_addmm(
     meta: dict[str, Any],
     node_name: str,
 ) -> DecompResult:
-    """Decompose aten.addmm.default(bias, mat1, mat2, ...) -> matmul + bias add."""
+    """Decompose aten.addmm.default(bias, mat1, mat2, beta, alpha) -> matmul + bias add."""
 
     from xdsl.dialects.builtin import IntegerType
     from xdsl.dialects.func import CallOp
 
-    if isinstance(_t_elem(operands[1]), IntegerType):
-        return _decompose_integer_addmm(operands, meta)
+    options = meta.get("_fx_kwargs", {})
+    alpha, beta = options.get("alpha", 1), options.get("beta", 1)
+    if isinstance(_t_elem(operands[1]), IntegerType) or (alpha, beta) != (1, 1):
+        return _decompose_scaled_addmm(operands, meta, alpha, beta)
     val: Any = meta["val"]
     result_type = TensorType(_t_elem(operands[1]), _static_shape(val.shape))
     ops: list[Operation] = []
@@ -1304,43 +1347,43 @@ def decompose_addmm(
     return DecompResult(ops=ops, result=bias_add.res[0], region_ids=region_ids)
 
 
-def _decompose_integer_addmm(operands, meta):
-    from xdsl.dialects.arith import AddiOp, ConstantOp, MuliOp
-    from xdsl.dialects.builtin import IntegerAttr
+def _decompose_scaled_addmm(operands, meta, alpha, beta):
+    """``beta * bias + alpha * (lhs @ rhs)``. A zero ``beta`` ignores the bias, including its NaNs.
+
+    Half types compute in f32 and narrow once, like the ATen kernel."""
+    from xdsl.dialects.arith import AddfOp, AddiOp
+    from xdsl.dialects.builtin import IntegerType
 
     bias, lhs, rhs = operands
     elem = _t_elem(lhs)
+    integer = isinstance(elem, IntegerType)
     shape = _static_shape(meta["val"].shape)
-    options = meta.get("_fx_kwargs", {})
-    alpha, beta = options.get("alpha", 1), options.get("beta", 1)
     maps = [_broadcast_map(shape, shape), _broadcast_map(_shape_of(bias) or [], shape)]
+    valid = ((lambda x: type(x) is int and -(1 << 63) <= x < 1 << 63) if integer
+             else (lambda x: type(x) in (int, float)))
     if (any(d < 0 for d in shape) or maps[1] is None or _t_elem(bias) != elem or _t_elem(rhs) != elem
-            or any(type(x) is not int or not -(1 << 63) <= x < 1 << 63 for x in (alpha, beta))):
+            or not (valid(alpha) and valid(beta))):
         return _opaque_decomp("aten_addmm", operands, meta, "matmul", pattern_hint="addmm")
 
-    def scale(value, factor, ops):
-        if factor == 1:
-            return value
-        constant = ConstantOp(IntegerAttr(factor, elem, truncate_bits=True))
-        product = MuliOp(value, constant.result)
-        ops.extend([constant, product])
-        return product.result
-
-    def combine(args, _elem):
-        ops = []
-        product = scale(args[0], alpha, ops)
+    def combine(args, out_elem):
+        ops, result = _scale_scalar(args[0], alpha, out_elem)
         if beta != 0:
-            bias = scale(args[1], beta, ops)
-            addition = AddiOp(product, bias)
-            ops.append(addition)
-            product = addition.result
-        return ops, product
+            bias_ops, scaled = _scale_scalar(args[1], beta, out_elem)
+            addition = (AddiOp if integer else AddfOp)(result, scaled)
+            ops = [*ops, *bias_ops, addition]
+            result = addition.result
+        return ops, result
 
-    ops, result = _matmul_opmath_2d(lhs, rhs, *shape, elem)
+    ops, lhs, rhs, wide = _matmul_opmath_inputs(lhs, rhs, elem)
+    product, result = _matmul_opmath_2d(lhs, rhs, *shape, wide)
+    ops.extend(product)
     if (alpha, beta) != (1, 0):
         inputs = [result, bias] if beta != 0 else [result]
-        body, result = _elementwise(inputs, TensorType(elem, shape), combine, input_maps=maps[:len(inputs)])
+        body, result = _elementwise(inputs, TensorType(wide, shape), combine, input_maps=maps[:len(inputs)],
+                                    promote=True)
         ops.extend(body)
+    narrow, result = _cast_tensor(result, shape, elem)
+    ops.extend(narrow)
     rid = _next_region_id("matmul")
     for op in ops:
         _attach_region_id(op, rid)
@@ -1899,8 +1942,9 @@ def decompose_native_layer_norm(operands, meta, node_name):
     norm_shape = _fx_arg(meta, 1, None)
     k = len(norm_shape) if norm_shape is not None else 1
     eps = _fx_arg(meta, 4, 1e-5)
-    weight = operands[1] if len(operands) >= 2 and isinstance(operands[1].type, TensorType) else None
-    bias = operands[2] if len(operands) >= 3 and isinstance(operands[2].type, TensorType) else None
+    # ``operands`` leaves out an absent weight, so only the argument index tells weight and bias apart.
+    slots = meta.get("_fx_ssa_args", {})
+    weight, bias = slots.get(2), slots.get(3)
     x = operands[0]
     in_shape = _shape_of(x)
     from m2m.ir.cpu_reduction import default_x86_bf16_layer_norm, has_default_x86_layer_norm_profile
@@ -1908,8 +1952,7 @@ def decompose_native_layer_norm(operands, meta, node_name):
     sources = [getattr(_fx_arg(meta, i), "meta", {}).get("val") for i in (0, 2, 3)]
     built = None
     if (k == 1 and in_shape is not None and all(d >= 0 for d in in_shape)
-            and has_default_x86_layer_norm_profile(*sources)
-            and (weight is None) == (sources[1] is None) and (bias is None) == (sources[2] is None)):
+            and has_default_x86_layer_norm_profile(*sources)):
         built = default_x86_bf16_layer_norm(x, weight, bias, eps)
     if built is None:
         built = build_layer_norm_body(x, weight, bias, eps=eps, k=k)
@@ -3852,25 +3895,13 @@ def decompose_batch_norm_inference(operands, meta, node_name):
             return _cpu_bf16_batch_norm(operands, meta, x_shape, elem, source)
     rt = TensorType(elem, list(x_shape))
 
-    # Positional operands, per the aten schema. `weight` and `bias` may be absent (affine=False)
-    # or the running stats may arrive as buffers; anything not a rank-1 tensor is refused rather
-    # than guessed at, because guessing which slot is which is how normalization silently
-    # scales by the wrong tensor.
-    def _rank1(i):
-        if len(operands) <= i:
-            return None
-        o = operands[i]
-        s = _shape_of(o)
-        if s is None or len(s) != 1 or s[0] != x_shape[1] or _t_elem(o) != elem:
-            return None
-        return o
-
-    weight, bias, mean, var = _rank1(1), _rank1(2), _rank1(3), _rank1(4)
-    if mean is None or var is None:
-        # torchAO/export sometimes drops the affine operands, shifting the stats up two slots.
-        mean, var = _rank1(1), _rank1(2)
-        weight = bias = None
-    if mean is None or var is None:
+    # ``operands`` leaves out an absent weight or bias, so only the argument index tells the four
+    # channel tensors apart. Any of them that is not one value per channel is refused.
+    slots = meta.get("_fx_ssa_args", {})
+    weight, bias, mean, var = (slots.get(i) for i in range(1, 5))
+    channel = TensorType(elem, [x_shape[1]])
+    if (mean is None or var is None
+            or any(value is not None and value.type != channel for value in (weight, bias, mean, var))):
         return _opaque_decomp("aten__native_batch_norm_legit_no_training", operands[:1], meta,
                               "normalization", pattern_hint="batch_norm")
     # ``aten.batch_norm.default`` has the same tensor operands but includes both ``training`` and
@@ -4611,10 +4642,10 @@ def _decompose_activation(operands, meta, kind, build):
 
 
 def decompose_sub_tensor(operands, meta, node_name):
-    """aten.sub.Tensor(a, b) -> arith.subf via linalg.generic."""
+    """aten.sub.Tensor(a, b, alpha) -> ``a - alpha * b`` via linalg.generic."""
     from xdsl.dialects.arith import SubfOp
 
-    real = _binary_elementwise(operands, meta, "sub", _arith_build2("SubfOp", "SubiOp"))
+    real = _binary_elementwise(operands, meta, "sub", _scaled_build2("SubfOp", "SubiOp", meta))
     if real is not None:
         return real
     return _opaque_decomp("aten_sub", operands[:2], meta, "elementwise", pattern_hint="sub")
