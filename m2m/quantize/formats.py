@@ -95,6 +95,8 @@ class Policy:
             return Choice(name)
         if set(row) - {"a", "b", "c", "axes", "encode"}:
             raise FormatError(f"{name}: unknown fields {sorted(set(row) - {'a', 'b', 'c', 'axes', 'encode'})}")
+        if set(row.get("encode", {})) - {"a", "b"}:
+            raise FormatError(f"{name}: encode has the options of a and those of b")
         operands = [self._operand(row, role, indices) for role, indices in (("a", ("m", "k")), ("b", ("k", "n")))]
         integers = [isinstance(operand, dict) for operand in operands]
         result = self.body["formats"][row["c"]]
@@ -119,7 +121,7 @@ class Policy:
         if set(sizes) != set(indices):
             raise FormatError(f"{name}: its blocks run along {sorted(set(sizes) - set(indices))}, "
                               f"which is no index of {role}")
-        encode = dict(row.get("encode", {}))
+        encode = dict(row.get("encode", {}).get(role, {}))
         free, size = indices[role == "b"], sizes["k"]
         if record["kind"] == "signed_integer":
             if (record["bits"] != 8 or scale is None or _encoding(scale["type"]) != (8, 23, "ieee")
