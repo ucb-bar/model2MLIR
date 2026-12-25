@@ -8154,6 +8154,7 @@ DECOMPOSITION_TABLE.update(
         "aten.alias.default": _identity_decomp,
         "aten.detach.default": _identity_decomp,
         "aten.lift_fresh_copy.default": _identity_decomp,
+        "prims.copy_strided.default": _identity_decomp,     # another memory layout; a tensor value has none
         # empty / fill
         "aten.empty.memory_format": decompose_empty,
         "aten.empty_like.default": decompose_empty,
