@@ -64,7 +64,7 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
         "matmul_seen": 0, "matmul_integerized": 0,
         "quantized_contractions_seen": 0,
         "quantized_contractions_integerized": 0,
-        "integer_mm_emitted": 0,
+        "integer_mm_emitted": 0, "integer_conv_emitted": 0,
         "max_reduction_k": 0,
     }
 
@@ -278,7 +278,17 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
                     args=(activation, [-1, activation_shape[-1]]),
                 )
                 rhs = graph.call_function(torch.ops.aten.transpose.int, args=(weight, 0, 1))
+            elif kind == "conv2d" and (dh, dw) == (1, 1):
+                # The window stays one integer convolution. Its result leaves as positions by filters.
+                wide = [graph.call_function(torch.ops.aten._to_copy.default, args=(value,), kwargs={"dtype": torch.int32})
+                        for value in (activation, weight)]
+                accumulator = graph.call_function(
+                    torch.ops.aten.conv2d.default, args=(*wide, None, [sh, sw], [ph, pw]))
+                accumulator = graph.call_function(torch.ops.aten.permute.default, args=(accumulator, [0, 2, 3, 1]))
+                accumulator = graph.call_function(torch.ops.aten.reshape.default, args=(accumulator, [n * oh * ow, cout]))
+                counts["integer_conv_emitted"] += 1
             elif kind == "conv2d":
+                # PyTorch has no dilated i32 convolution, so gather its windows.
                 # Every int8 value is exactly representable as f32, but no float
                 # im2col is needed: zero-pad, slice and concatenate on int8 itself.
                 padded = activation
@@ -332,7 +342,7 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
                     args=(graph.call_function(torch.ops.aten.stack.default, args=(matrices, 0)), list(result_shape)),
                 )
                 counts["integer_mm_emitted"] += len(matrices)
-            else:
+            elif kind == "linear" or (dh, dw) != (1, 1):
                 accumulator = graph.call_function(torch.ops.aten._int_mm.default, args=(lhs, rhs))
                 counts["integer_mm_emitted"] += 1
             value = graph.call_function(
@@ -383,7 +393,7 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
                                "weight": weight_qparams, "reduction_k": reduction,
                                "accumulator_dtype": "torch.int32", "output_dtype": "torch.float32"})
 
-    if counts["integer_mm_emitted"]:
+    if counts["integer_mm_emitted"] or counts["integer_conv_emitted"]:
         graph.eliminate_dead_code()
         graph.lint()
         model.recompile()

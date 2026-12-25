@@ -510,7 +510,7 @@ def quantize_program(
     expected = _outputs(reference.output)
     match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))
     record = {**stats, "integerized": receipt["quantized_contractions_integerized"],
-              "integer_contractions": receipt["integer_mm_emitted"] + heads,
+              "integer_contractions": receipt["integer_mm_emitted"] + receipt["integer_conv_emitted"] + heads,
               "integer_reference": {"status": "match" if match else "mismatch",
                                     "contractions": reference.contraction_count}}
     if not match:

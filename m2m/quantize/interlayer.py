@@ -316,8 +316,16 @@ def restate_exits(gm: Any, columns: int | None) -> int:
             value = getattr(value, part)
         return value.detach().reshape(-1)
 
+    def accumulators() -> Any:
+        """Every i32 sum as positions by output columns: a product, or a whole window once its image is flattened."""
+        for node in list(graph.nodes):
+            if node.target == aten._int_mm.default:
+                yield node
+            elif node.target == aten.conv2d.default and node.args[0].kwargs.get("dtype") == torch.int32:
+                yield only(only(node, aten.permute.default), aten.reshape.default)
+
     done = 0
-    for product in [n for n in graph.nodes if n.target == aten._int_mm.default]:
+    for product in accumulators():
         node, views, bias, relu, scale = product, [], None, False, None
         step = only(node, aten._to_copy.default)
         while step is not None and step.target != q:
@@ -341,7 +349,10 @@ def restate_exits(gm: Any, columns: int | None) -> int:
                         aten.relu.default, aten.relu_.default, aten._to_copy.default)
         if step is None or step.target != q or scale is None or step.args[1:3] != (1.0, 0):
             continue
-        channels = product.args[1].meta["val"].shape[-1] if "val" in product.args[1].meta else scale.numel()
+        if product.target == aten.reshape.default:
+            channels = product.args[1][-1]
+        else:
+            channels = product.args[1].meta["val"].shape[-1] if "val" in product.args[1].meta else scale.numel()
         if scale.numel() != channels:
             raise ValueError(f"{product.name}: one scale per output channel expected")
 

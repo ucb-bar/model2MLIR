@@ -2828,7 +2828,7 @@ def _try_direct_conv2d(operands, meta, in_shape, w_shape):
     if _t_elem(operands[1]) != elem:
         return None
 
-    from xdsl.dialects.arith import AddfOp, AddiOp, ConstantOp, MulfOp, MuliOp
+    from xdsl.dialects.arith import AddfOp, AddiOp, ConstantOp, ExtSIOp, MulfOp, MuliOp
     from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, IntegerAttr, IntegerType
     from xdsl.dialects.linalg import GenericOp, IteratorType, IteratorTypeAttr, YieldOp
     from xdsl.dialects.tensor import SplatOp
@@ -2836,12 +2836,16 @@ def _try_direct_conv2d(operands, meta, in_shape, w_shape):
     from xdsl.ir.affine import AffineExpr, AffineMap
 
     inp, w = operands[0], operands[1]
+    storage = elem
+    narrow = [_identity_signed_i8_storage(value) for value in (inp, w)]
+    if None not in narrow:
+        (inp, w), storage = narrow, narrow[0].type.element_type
     pad_ops: list[Operation] = []
     if ph or pw:
         # Only pad the activation, never materialize its kh*kw-expanded im2col tensor.
         # The im2col path performs the same padding; its size limit must not remove support
         # for padded convolutions when it selects this direct fallback.
-        padded = _zero_pad_ops(inp, elem, list(in_shape),
+        padded = _zero_pad_ops(inp, storage, list(in_shape),
                                [(0, 0), (0, 0), (ph, ph), (pw, pw)])
         if padded is None:
             return None
@@ -2852,8 +2856,13 @@ def _try_direct_conv2d(operands, meta, in_shape, w_shape):
     add = AddiOp if integral else AddfOp
     zero = ConstantOp(IntegerAttr(0, elem) if integral else FloatAttr(0.0, elem), elem)
     D = AffineExpr.dimension
-    blk = Block(arg_types=[elem, elem, elem])
-    prod = multiply(blk.args[0], blk.args[1])
+    blk = Block(arg_types=[storage, storage, elem])
+    lhs, rhs = blk.args[:2]
+    if storage != elem:
+        extended = [ExtSIOp(value, elem) for value in (lhs, rhs)]
+        blk.add_ops(extended)
+        lhs, rhs = (op.result for op in extended)
+    prod = multiply(lhs, rhs)
     acc = add(blk.args[2], prod.results[0])
     blk.add_op(prod)
     blk.add_op(acc)
@@ -3236,8 +3245,11 @@ def decompose_convolution(operands, meta, node_name):
             w_shape,
         )
 
+    # Units with a window datapath read an INT8 convolution whole. A gather would hide its geometry.
+    signed_bytes = groups == 1 and None not in map(_identity_signed_i8_storage, (cur_in, cur_w))
     direct = (_direct() if (lowering == "direct"
-                            or (lowering == "grouped_direct" and groups > 1))
+                            or (lowering == "grouped_direct" and groups > 1)
+                            or (lowering == "auto" and signed_bytes))
               else None)
     built = None if direct is not None else _conv_im2col_matmul(
         cur_in, cur_w, bias_v, in_shape=in_shape, w_shape=w_shape, out_shape=out_shape,

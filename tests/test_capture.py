@@ -69,7 +69,7 @@ def test_framework_calls_survive_torchao_and_integerization(bundles):
     framework = {row["site"]: row["overload"] for row in program["original_aten_sites"]}
     deployed = {row["site"]: row["overload"] for row in program["deployed_aten_sites"]}
     bindings = program["framework_aten_bindings"]
-    products = [source for site, source in bindings.items() if deployed[site] == "aten._int_mm.default"]
+    products = [source for site, source in bindings.items() if deployed[site] in ("aten._int_mm.default", "aten.conv2d.default")]
     assert len(products) == program["census"]["integer_contractions"]
     for origins in products:
         assert any(framework[origin].startswith(("aten.conv2d.", "aten.linear.")) for origin in origins)
@@ -248,6 +248,7 @@ def test_cli_recipe_and_exact_fx_stages(tmp_path, capsys, bundles):
     assert "aten.conv2d" in (directory / "pytorch.fx.py").read_text()
     assert "quantized_decomposed" in (directory / "torchao.fx.py").read_text()
     assert "aten._int_mm" in (directory / "deployed.fx.py").read_text()
+    assert "prov.conv_path = \"direct_contraction\"" in (directory / "model.mlir").read_text()
     (reference,) = validate_bundle(bundles["int8"])["programs"]
     assert all(program["files"][name] == pin for name, pin in reference["files"].items())
     (directory / "torchao.fx.py").write_text("changed")
