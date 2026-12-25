@@ -51,6 +51,37 @@ release workloads are deployed with (Merlin `examples/gemmini/protocol/recipes/`
 workloads' pinned checkpoints, inputs and calibration data they reproduce the int8
 programs of Merlin's previous full-model pipeline exactly.
 
+## Format policies (`format_policy`)
+
+`m2m capture --format policy --recipe POLICY.json` gives every matrix product (`linear`, `matmul`, `mm`, `bmm`, and
+the two products of an attention) the data formats its layer asks for. One program can mix low-precision floats,
+block-scaled floats, int8 and plain floating point:
+
+```json
+{"schema": "format_policy",
+ "formats": {
+   "mxfp8": {"kind": "floating", "exponent_bits": 4, "mantissa_bits": 3, "signed": true, "specials": "nan_only",
+             "scales": [{"type": {"kind": "floating", "exponent_bits": 8, "mantissa_bits": 0, "signed": false,
+                                  "specials": "nan_only"}, "block": [["block", 32]]}]},
+   "bf16": {"kind": "floating", "exponent_bits": 8, "mantissa_bits": 7, "signed": true, "specials": "ieee"}},
+ "choices": {
+   "mxfp8": {"a": "mxfp8", "b": "mxfp8", "c": "bf16", "axes": {"a": {"block": "k"}, "b": {"block": "k"}},
+             "encode": {"a": {"mode": "floor", "max_exp": 1}, "b": {"mode": "rceil"}}},
+   "float": null},
+ "default": "mxfp8", "alternatives": {"float": ["head", "blocks.0.*"]}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `formats` | the encodings: a floating element type, or int8 and int32, each with at most one scale per block of elements. A block gives a size per axis; `null` is the whole axis, and an axis it does not name has one scale per index |
+| `choices` | the formats of one product `A[m, k] @ B[k, n]`: `a`, `b` and the result `c`. `axes` binds an axis name of a block to `m`, `k` or `n`. `null` keeps the product in floating point |
+| `encode` | options for `a` and for `b`. For block scales: `mode` (one of TorchAO's `ScaleCalculationMode`: `floor`, `ceil`, `even`, or the default `rceil`, which is also the default of TorchAO's MX inference config), `max_exp` or for `rceil` `max_pos` (what the largest magnitude of a block is scaled to; default: the largest value of the element type), and `smallest_peak`. For int8: `observer` and `quant_min` |
+| `default`, `alternatives` | the choice of every layer, and the layers that take another one, as shell-style patterns over module paths. The first alternative with a matching pattern applies. A pattern that matches no product is an error |
+
+Low-precision floats are encoded when the program runs, stored weights when it is captured. An int8 product uses
+TorchAO's observers and the integer rewrite of a recipe, without its epilogue options. A codebook, a second scale level,
+and a block that does not run along `k` are refused by name. Convolutions stay in floating point.
+
 ## Authored numerical contracts
 
 An operation whose encoding or accumulation has no matching affine recipe can
