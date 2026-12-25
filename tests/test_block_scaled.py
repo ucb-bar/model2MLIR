@@ -96,6 +96,29 @@ def test_imported_product_computes_what_pytorch_computes(tmp_path, element, bloc
     assert torch.equal(_run(tmp_path, result, expected), expected)
 
 
+class Packed(torch.nn.Module):
+    """The codes and scales as bytes of one buffer, or the numbers they stand for."""
+
+    def __init__(self, element, numbers):
+        super().__init__()
+        self.element, self.numbers = element, numbers
+
+    def forward(self, a):
+        codes, scales = block_encode(a, self.element, -1, 32)
+        if self.numbers:
+            return decode(codes, self.element) * decode(scales, SCALE)
+        return torch.cat((codes, scales, codes & 15), -1)
+
+
+@pytest.mark.parametrize("numbers", [False, True])
+@pytest.mark.parametrize("element", ["f4E2M1FN", "f6E3M2FN", "f8E4M3FN"])
+def test_other_operators_read_codes_as_the_bytes_of_pytorch(tmp_path, element, numbers):
+    inputs, model = (_values(4, 32),), Packed(element, numbers)
+    expected = model(*inputs)
+    result = convert(torch.export.export(model, inputs), inputs)
+    assert torch.equal(_run(tmp_path, result, expected), expected)
+
+
 def _run(tmp_path, result, expected):
     """Compile the imported program for this host and run it on its recorded arguments."""
     tools = [shutil.which(name) for name in ("mlir-opt", "mlir-translate", "clang")]
@@ -119,12 +142,12 @@ def _run(tmp_path, result, expected):
                     [clang, "-O1", "-fPIC", "-shared", ll, "-lm", f"-L{lib}", f"-Wl,-rpath,{lib}",
                      "-lmlir_c_runner_utils", "-lmlir_apfloat_wrappers", "-o", so]):
         subprocess.run(list(map(str, command)), check=True, capture_output=True, text=True)
-    out = np.zeros(tuple(expected.shape), dtype=np.uint16)
+    out = np.zeros(tuple(expected.shape), dtype={1: np.uint8, 2: np.uint16, 4: np.uint32}[expected.element_size()])
     entry = ctypes.CDLL(str(so))._mlir_ciface_forward
     entry.restype = None
     arrays = [argument.value.detach().contiguous().numpy().copy() for argument in result.arguments] + [out]
     entry(*(ctypes.byref(_descriptor(array)) for array in arrays))
-    return torch.from_numpy(out).view(torch.bfloat16)
+    return torch.from_numpy(out).view(expected.dtype)
 
 
 def _descriptor(array):
