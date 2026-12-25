@@ -104,6 +104,7 @@ CASES = [
     ("maximum", torch.maximum, XY),
     ("minimum", torch.minimum, XY),
     ("where", lambda c, a, b: torch.where(c, a, b), (torch.randn(4, 8) > 0, torch.randn(4, 8), torch.randn(4, 8))),
+    ("lerp_transposed", lambda a, b, c: torch.lerp(a.t(), b, c), (torch.randn(8, 4), torch.randn(4, 8), torch.rand(4, 8))),
     ("lt", lambda a, b: a < b, XY),
     ("eq_scalar", lambda a: a == 0, X),
     ("logical_not", lambda a: torch.logical_not(a > 0), X),
