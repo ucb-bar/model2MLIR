@@ -1476,6 +1476,7 @@ def _opaque_decomp(
     region_prefix: str,
     *,
     pattern_hint: str | None = None,
+    result_type: TensorType | None = None,
 ) -> DecompResult:
     """Shared helper for MVP decompositions that lower to a typed
     ``func.call @op_name`` carrying a ``prov.region_id`` and
@@ -1491,7 +1492,8 @@ def _opaque_decomp(
     # about; auxiliary outputs (mean / rstd / etc.) are folded away.
     if isinstance(val, (tuple, list)) and val:
         val = val[0]
-    result_type = TensorType(_t_elem(operands[1]), _static_shape(val.shape))
+    if result_type is None:
+        result_type = TensorType(_t_elem(operands[1]), _static_shape(val.shape))
     rid = _next_region_id(region_prefix)
     call = CallOp(op_name, operands, [result_type])
     _attach_region_id(call, rid)
@@ -4257,6 +4259,53 @@ def _pair_arg(value, default):
         return None
 
 
+def _window_shape(h, w, kernel, dilation, padding, stride):
+    kh, kw = kernel
+    dh, dw = dilation
+    ph, pw = padding
+    sh, sw = stride
+    return ((h + 2 * ph - dh * (kh - 1) - 1) // sh + 1,
+            (w + 2 * pw - dw * (kw - 1) - 1) // sw + 1)
+
+
+def decompose_im2col(operands, meta, node_name):
+    """Gather each window in C, KH, KW order, keeping batch outside the columns."""
+    from xdsl.ir.affine import AffineExpr, AffineMap
+
+    x = operands[0]
+    shape = _shape_of(x)
+    out_shape = [_coerce_static_dim(d) for d in meta["val"].shape]
+    if not shape or any(d < 0 for d in (*shape, *out_shape)):
+        return _opaque_decomp("aten_im2col", operands[:1], meta, "im2col", pattern_hint="gather",
+                              result_type=TensorType(_t_elem(x), out_shape))
+    args = [_pair_arg(_fx_arg(meta, i), None) for i in range(1, 5)]
+    if len(shape) not in (3, 4) or None in args:
+        raise ValueError("im2col requires static CHW or NCHW input and window geometry")
+    (kh, kw), (dh, dw), (ph, pw), (sh, sw) = args
+    if min(kh, kw, dh, dw, sh, sw) < 1 or min(ph, pw) < 0:
+        raise ValueError("invalid im2col window geometry")
+    *batch, c, h, w = shape
+    oh, ow = _window_shape(h, w, *args)
+    out = [*batch, c * kh * kw, oh * ow]
+    if min(oh, ow) < 1 or out != out_shape:
+        raise ValueError("im2col window geometry disagrees with the exported shape")
+
+    elem = _t_elem(x)
+    pads = [(0, 0)] * (len(shape) - 2) + [(ph, ph), (pw, pw)]
+    ops, source, _ = _zero_pad_ops(x, elem, shape, pads)
+    columns = TensorType(elem, [*batch, c, kh, kw, oh, ow])
+    rank = len(shape) + 2
+    *prefix, i, j, y, z = map(AffineExpr.dimension, range(rank))
+    access = AffineMap(rank, 0, (*prefix, y * sh + i * dh, z * sw + j * dw))
+    gather, value = _elementwise([source], columns, lambda args, _: ([], args[0]), [access])
+    reshape, result = _emit_reshape(value, out, elem)
+    ops += gather + reshape
+    rid = _next_region_id("im2col")
+    for op in ops:
+        _attach_region_id(op, rid)
+    return DecompResult(ops=ops, result=result, region_ids=[rid], pattern_hint="gather")
+
+
 def decompose_max_pool2d(operands, meta, node_name):
     """aten.max_pool2d.default -> padded windowed linalg.generic ordered max reduction.
 
@@ -4300,9 +4349,7 @@ def decompose_max_pool2d(operands, meta, node_name):
     if min(kh, kw, sh, sw, dh, dw) < 1 or min(ph, pw) < 0 or (n, c) != (no, co):
         return _opaque_decomp("aten_max_pool2d", operands[:1], meta, "pool",
                               pattern_hint="max_pool2d")
-    expected = ((h + 2 * ph - dh * (kh - 1) - 1) // sh + 1,
-                (w + 2 * pw - dw * (kw - 1) - 1) // sw + 1)
-    if expected != (oh, ow):
+    if _window_shape(h, w, kernel, dilation, padding, stride) != (oh, ow):
         return _opaque_decomp("aten_max_pool2d", operands[:1], meta, "pool",
                               pattern_hint="max_pool2d")
     elem = _t_elem(x)
@@ -8015,6 +8062,7 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten.constant_pad_nd.default": decompose_constant_pad_nd,
     "aten._native_batch_norm_legit_no_training.default": decompose_batch_norm_inference,
     "aten.batch_norm.default": decompose_batch_norm_inference,
+    "aten.im2col.default": decompose_im2col,
     "aten.max_pool2d.default": decompose_max_pool2d,
     "aten.max_pool2d_with_indices.default": decompose_max_pool2d,
     "aten.adaptive_avg_pool2d.default": decompose_adaptive_avg_pool2d,
