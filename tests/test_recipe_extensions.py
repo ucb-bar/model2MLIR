@@ -68,7 +68,7 @@ def test_integer_epilogue_restates_contractions_as_the_output_path():
     unit = [n for n in quantized.graph.nodes if n.target == qd.dequantize_per_tensor.default and n.args[1] == 1.0]
     assert len(unit) == 6  # integer operands of all three contractions
     integer, receipt = integerized(quantized, inputs, 3)
-    assert receipt["integer_mm_emitted"] == 3
+    assert receipt["integer_mm_emitted"] + receipt["integer_conv_emitted"] == 3
     assert not m2m.convert(integer, inputs).opaque_calls
 
 

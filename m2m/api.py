@@ -110,7 +110,7 @@ def convert(
     qualified FX operator. Rules receive schema arguments and typed tensor results.
 
     ``conv_lowering`` selects how convolutions are expressed: ``"auto"`` (the default;
-    im2col contraction when its intermediate stays bounded, else a direct contraction),
+    a direct contraction for signed INT8 operands or an unbounded im2col intermediate, else im2col),
     ``"direct"``, ``"grouped_direct"`` (direct only for grouped convs) or ``"im2col"``.
     """
     example_inputs = tuple(example_inputs)

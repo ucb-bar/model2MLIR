@@ -449,21 +449,22 @@ def run_pt2e_integer_reference(
             if bias is not None:
                 out = out + bias.reshape(1, -1, 1, 1)
             maximum = 0
-            # The integerized graph's _int_mm assembles each patch with
-            # (kernel_h, kernel_w, channel) as its K order. F.unfold above uses
-            # (channel, kernel_h, kernel_w); final sums agree but intermediate
-            # MAC prefixes need the *emitted* order.
-            prefix_cols = cols.reshape(batch, groups, cin_group, kh, kw, positions)
-            prefix_cols = prefix_cols.permute(0, 1, 3, 4, 2, 5).reshape(batch, groups, cin_group * kh * kw, positions)
-            prefix_weights = weights.reshape(groups, cout_group, cin_group, kh, kw)
-            prefix_weights = prefix_weights.permute(0, 1, 3, 4, 2).reshape(groups, cout_group, cin_group * kh * kw)
+            # Prefixes need the *emitted* order. A whole window reduces over (channel, kernel_h, kernel_w),
+            # as F.unfold does above; a gathered dilated one over (kernel_h, kernel_w, channel).
+            order = "channel_kh_kw" if tuple(dilation) == (1, 1) else "kh_kw_channel"
+            prefix_cols, prefix_weights = cols, weights
+            if order == "kh_kw_channel":
+                prefix_cols = cols.reshape(batch, groups, cin_group, kh, kw, positions)
+                prefix_cols = prefix_cols.permute(0, 1, 3, 4, 2, 5).reshape(batch, groups, cin_group * kh * kw, positions)
+                prefix_weights = weights.reshape(groups, cout_group, cin_group, kh, kw)
+                prefix_weights = prefix_weights.permute(0, 1, 3, 4, 2).reshape(groups, cout_group, cin_group * kh * kw)
             for batch_index in range(batch):
                 for group_index in range(groups):
                     left = prefix_cols[batch_index, group_index].transpose(0, 1)
                     maximum = max(maximum, _max_partial_sum(left, prefix_weights[group_index]))
             self.record(node, "conv2d", xq, wq, maximum,
                         reduction_k=cin_group * kh * kw,
-                        reduction_order="kh_kw_channel", bias=bias,
+                        reduction_order=order, bias=bias,
                         geometry={"stride": list(stride), "padding": list(padding),
                                   "dilation": list(dilation), "groups": groups})
             self.conv2d_count += 1

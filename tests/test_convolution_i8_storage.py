@@ -13,6 +13,7 @@ from xdsl.ir import Block, Region
 from xdsl.ir.affine import AffineExpr, AffineMap
 
 import m2m
+from m2m.ir import decompositions
 from m2m.ir.decompositions import _identity_signed_i8_storage
 from tests.test_activation_boundary_semantics import descriptor
 from tests.helpers import set_conv_lowering
@@ -69,6 +70,8 @@ def native_model(tmp_path, model, arrays, optimization):
     examples = tuple(torch.zeros(a.shape,dtype=torch.from_numpy(a).dtype) for a in arrays)
     converted = m2m.convert(model,examples)
     converted.module.verify()
+    whole = model.groups == 1 and decompositions._CONV_LOWERING.get() == 'auto'
+    assert ('im2col' not in converted.mlir_text) == whole
     dots = [op for op in converted.module.walk() if op.name=='linalg.generic'
             and any(it.data==linalg.IteratorType.REDUCTION for it in op.iterator_types)]
     assert dots and all([arg.type for arg in op.body.block.args]==[builtin.i8,builtin.i8,builtin.i32] for op in dots)
@@ -95,8 +98,9 @@ def native_model(tmp_path, model, arrays, optimization):
 @pytest.mark.parametrize('optimization',['-O0','-O2'])
 @pytest.mark.parametrize('groups',[1,2])
 @pytest.mark.parametrize('readout',['raw_i32','native_i8_scale1'])
-def test_complete_native_i8_storage_convolution(tmp_path,monkeypatch,optimization,groups,readout):
-    set_conv_lowering(monkeypatch, 'im2col')
+@pytest.mark.parametrize('lowering',['im2col','auto'])
+def test_complete_native_i8_storage_convolution(tmp_path,monkeypatch,optimization,groups,readout,lowering):
+    set_conv_lowering(monkeypatch, lowering)
     palette=np.array([-128,-127,-1,0,1,126,127],dtype=np.int8)
     x=np.resize(palette,(2,4,7,8)).copy()
     w=np.resize(palette[::-1],(6,4//groups,3,2)).copy()

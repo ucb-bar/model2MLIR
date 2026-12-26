@@ -497,8 +497,9 @@ def quantize_program(
     if receipt["refusals"]:
         raise CaptureError(f"{program.name}: contractions left in float: {receipt['refusals'][:3]}")
     if recipe.body.get("interlayer"):
-        from m2m.quantize.interlayer import restate_exits
+        from m2m.quantize.interlayer import restate_exits, restate_means
 
+        stats["interlayer"]["means"] = restate_means(integer)
         columns = recipe.body["epilogue"]["scale"].get("columns_per_scale")
         stats["interlayer"]["integer_exits"] = restate_exits(integer, columns)
     # The rewrite reads frozen weights and scales directly; their dequantize zero points
@@ -510,7 +511,8 @@ def quantize_program(
     expected = _outputs(reference.output)
     match = len(expected) == len(golden) and all(np.array_equal(a, b) for a, b in zip(expected, golden))
     record = {**stats, "integerized": receipt["quantized_contractions_integerized"],
-              "integer_contractions": receipt["integer_mm_emitted"] + heads,
+              "integer_contractions": receipt["integer_mm_emitted"] + receipt["integer_conv_emitted"] + heads
+                                      + (stats["interlayer"] or {}).get("means", 0),
               "integer_reference": {"status": "match" if match else "mismatch",
                                     "contractions": reference.contraction_count}}
     if not match:

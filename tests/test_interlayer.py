@@ -41,9 +41,10 @@ class Net(nn.Module):
         super().__init__()
         self.stem, self.relu, self.pool = nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(inplace=True), nn.MaxPool2d(3, 2, 1)
         self.blocks, self.fc = nn.Sequential(Block(16, 32), Block(32, 32)), nn.Linear(32, 10)
+        self.mean = nn.AdaptiveAvgPool2d((1, 1))
 
     def forward(self, x):
-        return self.fc(self.blocks(self.pool(self.relu(self.stem(x)))).mean((2, 3)))
+        return self.fc(torch.flatten(self.mean(self.blocks(self.pool(self.relu(self.stem(x))))), 1))
 
 
 def program(raw, monkeypatch=None):
@@ -84,8 +85,10 @@ def stored(module, inputs, wanted):
 def test_sums_and_pools_match_the_float_form_and_import_without_opaque_calls(monkeypatch):
     integer, record, golden, plain, inputs = program(recipe(), monkeypatch)
     step, = record["interlayer"].pop("shared_steps").values()
-    assert record["interlayer"] == {"narrowed_branches": 3, "sums": 2, "max_pools": 1, "integer_exits": 8}
+    assert record["interlayer"] == {"narrowed_branches": 3, "sums": 2, "max_pools": 1, "means": 1, "integer_exits": 9}
     aten, quantize = torch.ops.aten, torch.ops.quantized_decomposed.quantize_per_tensor.default
+    assert record["integer_contractions"] == sum(
+        n.target in (aten._int_mm.default, aten.conv2d.default) for n in integer.graph.nodes)
 
     def reads(node, targets):
         return node.op == "call_function" and getattr(node.args[0], "target", None) in targets
@@ -103,7 +106,14 @@ def test_sums_and_pools_match_the_float_form_and_import_without_opaque_calls(mon
     for total, zero, got in zip(wide, (0, -128), sums):  # signed branches; then a stored shortcut
         value = torch.relu((total - zero) * step)
         assert torch.equal(torch.clamp(torch.round(value / step) - 128, -128, 127).to(torch.int32), got)
-    assert not any(n.op == "call_function" and n.target in (aten.relu_.default, aten.add_.Tensor)
+    # The mean is a product with ones: it stores what dequantize -> mean -> quantize gives for the same image.
+    out_step, = (n.args[1] for n in plain.graph.nodes if n.target == quantize and reads(n, (aten.flatten.using_ints,)))
+    ones, classifier = [n for n in integer.graph.nodes if n.target == aten._int_mm.default][-2:]
+    image, total, mean = stored(integer, inputs, lambda n: n in (ones.args[1], ones, classifier.args[0]))
+    float_mean = ((image + 128) * step).mean(0, keepdim=True)
+    assert torch.equal(total, image.sum(0, keepdim=True)) and mean.max() > 0
+    assert torch.equal(torch.clamp(torch.round(float_mean / out_step), -128, 127).to(torch.int32), mean)
+    assert not any(n.op == "call_function" and n.target in (aten.relu_.default, aten.add_.Tensor, aten.adaptive_avg_pool2d.default)
                    for n in integer.graph.nodes)
 
     conversion = m2m.convert(integer, inputs)

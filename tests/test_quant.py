@@ -98,7 +98,8 @@ def test_pt2e_integer_reference_proves_internal_prefix_not_final_output():
     assert result.partial_sum_evidence[0]["reduction_k"] == 2
 
 
-def test_pt2e_conv_prefix_uses_integerized_patch_order():
+@pytest.mark.parametrize("dilation,order,largest", [(1, "channel_kh_kw", 100), (2, "kh_kw_channel", 200)])
+def test_pt2e_conv_prefix_uses_integerized_patch_order(dilation, order, largest):
     from m2m.quantize.integer_reference import run_pt2e_integer_reference
 
     class CancellationConv(nn.Module):
@@ -111,14 +112,14 @@ def test_pt2e_conv_prefix_uses_integerized_patch_order():
             dx = torch.ops.quantized_decomposed.dequantize_per_tensor.default(qx, 1.0, 0, -128, 127, torch.int8)
             dw = torch.ops.quantized_decomposed.dequantize_per_tensor.default(
                 self.weight_q, 1.0, 0, -128, 127, torch.int8)
-            return torch.ops.aten.conv2d.default(dx, dw)
+            return torch.ops.aten.conv2d.default(dx, dw, None, [1, 1], [0, 0], [1, dilation])
 
-    sample = (torch.ones(1, 2, 1, 2),)
+    sample = (torch.ones(1, 2, 1, 1 + dilation),)
     model = torch.export.export(CancellationConv().eval(), sample).module()
     result = run_pt2e_integer_reference(model, sample, expected_contractions=1)
     assert result.output.tolist() == [[[[0.0]]]]
-    assert result.partial_sum_evidence[0]["reduction_order"] == "kh_kw_channel"
-    assert result.partial_sum_evidence[0]["max_abs_partial_sum"] == 200
+    assert result.partial_sum_evidence[0]["reduction_order"] == order
+    assert result.partial_sum_evidence[0]["max_abs_partial_sum"] == largest
 
 
 def test_pt2e_integer_reference_matches_rewrite_with_per_tensor_weights():

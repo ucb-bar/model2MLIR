@@ -9,7 +9,8 @@ floating point. ``interlayer`` moves them onto the activation grids instead:
   integer addition followed by a clamp;
 * a rectified value is never negative. It is stored as ``value / step - 128``, so it uses all 256
   codes and not only the 128 nonnegative ones. The clamp at -128 is then the rectifier;
-* a max pool compares integers directly, because every value it reads is on one grid.
+* a max pool compares integers directly, because every value it reads is on one grid;
+* a mean over an image sums its codes, and its division is part of the scale that narrows the sum.
 
 An unpadded contraction that reads a shifted value adds ``128 * sum(weights)`` to its integer bias
 (:mod:`m2m.quantize.epilogue`), so the shift costs no arithmetic at run time.
@@ -288,6 +289,57 @@ def _erase_unread(graph: Any, node: Any) -> None:
         node = source
 
 
+def restate_means(gm: Any) -> int:
+    """Write the mean of a stored image over its pixels as an integer product with ones.
+
+    ``mean(step * (code - zero))`` is ``step / pixels * (sum(code) - pixels * zero)``. The sum is exact, so the
+    value is rounded once, where :func:`restate_exits` narrows it like any other product.
+    """
+    import torch
+
+    aten, qd = torch.ops.aten, torch.ops.quantized_decomposed
+    q, dq = qd.quantize_per_tensor.default, qd.dequantize_per_tensor.default
+    graph, done = gm.graph, 0
+    for output in list(graph.nodes):
+        if output.target != q or output.args[2] != 0:
+            continue
+        node = output.args[0]  # the mean, seen through what only reshapes it
+        while node.target in (aten.reshape.default, aten.view.default, aten.flatten.using_ints) and len(node.users) == 1:
+            node = node.args[0]
+        whole = ((node.target == aten.mean.dim and sorted(axis % 4 for axis in node.args[1]) == [2, 3])
+                 or (node.target == aten.adaptive_avg_pool2d.default and list(node.args[1]) == [1, 1]))
+        if not whole or len(node.users) != 1 or getattr(source := node.args[0], "target", None) != dq:
+            continue
+        shape, (codes, step, zero) = source.meta["tensor_meta"].shape, source.args[:3]
+        if len(shape) != 4 or shape[0] != 1:
+            continue
+        channels, pixels = shape[1], shape[2] * shape[3]
+
+        def emit(target: Any, *args: Any, _source: Any = node, **kwargs: Any) -> Any:
+            created = graph.call_function(target, args, kwargs)
+            created.meta.update({k: v for k, v in _source.meta.items() if k in ("nn_module_stack", "custom")})
+            return created
+
+        def constant(name: str, size: tuple[int, ...], value: float, dtype: Any) -> Any:
+            gm.register_buffer(f"_mean_{done}_{name}", torch.full(size, value, dtype=dtype))
+            return graph.get_attr(f"_mean_{done}_{name}")
+
+        with graph.inserting_before(output):
+            image = emit(aten.permute.default, emit(aten.reshape.default, codes, [channels, pixels]), [1, 0])
+            value = emit(aten._int_mm.default, constant("ones", (1, pixels), 1, torch.int8), image)
+            value = emit(aten._to_copy.default, value, dtype=torch.float32)
+            value = emit(aten.add.Tensor, value, constant("bias", (channels,), -zero * pixels, torch.float32))
+            value = emit(aten.mul.Tensor, value, constant("scale", (channels,), step / (pixels * output.args[1]), torch.float32))
+            value = emit(q, value, 1.0, 0, *output.args[3:])
+            value = emit(aten.reshape.default, value, list(output.meta["tensor_meta"].shape))
+        output.replace_all_uses_with(value)
+        done += 1
+    graph.eliminate_dead_code()
+    graph.lint()
+    gm.recompile()
+    return done
+
+
 def restate_exits(gm: Any, columns: int | None) -> int:
     """Write each narrowed contraction as its output path computes it, on the i32 accumulator.
 
@@ -316,8 +368,16 @@ def restate_exits(gm: Any, columns: int | None) -> int:
             value = getattr(value, part)
         return value.detach().reshape(-1)
 
+    def accumulators() -> Any:
+        """Every i32 sum as positions by output columns: a product, or a whole window once its image is flattened."""
+        for node in list(graph.nodes):
+            if node.target == aten._int_mm.default:
+                yield node
+            elif node.target == aten.conv2d.default and node.args[0].kwargs.get("dtype") == torch.int32:
+                yield only(only(node, aten.permute.default), aten.reshape.default)
+
     done = 0
-    for product in [n for n in graph.nodes if n.target == aten._int_mm.default]:
+    for product in accumulators():
         node, views, bias, relu, scale = product, [], None, False, None
         step = only(node, aten._to_copy.default)
         while step is not None and step.target != q:
@@ -341,7 +401,10 @@ def restate_exits(gm: Any, columns: int | None) -> int:
                         aten.relu.default, aten.relu_.default, aten._to_copy.default)
         if step is None or step.target != q or scale is None or step.args[1:3] != (1.0, 0):
             continue
-        channels = product.args[1].meta["val"].shape[-1] if "val" in product.args[1].meta else scale.numel()
+        if product.target == aten.reshape.default:
+            channels = product.args[1][-1]
+        else:
+            channels = product.args[1].meta["val"].shape[-1] if "val" in product.args[1].meta else scale.numel()
         if scale.numel() != channels:
             raise ValueError(f"{product.name}: one scale per output channel expected")
 
@@ -384,4 +447,4 @@ def restate_exits(gm: Any, columns: int | None) -> int:
     return done
 
 
-__all__ = ["Interlayer", "SCHEMA", "check", "restate_exits"]
+__all__ = ["Interlayer", "SCHEMA", "check", "restate_exits", "restate_means"]
