@@ -363,7 +363,7 @@ def test_batched_matmul_recovers_only_identity_extensions(tmp_path, dtype, batch
     np.testing.assert_array_equal(arrays[-1], expected)
 
 
-@pytest.mark.parametrize("name", ["addmv", "addbmm", "linear", "einsum", "_sparse_mm"])
+@pytest.mark.parametrize("name", ["addmv", "addbmm", "linear", "einsum", "_sparse_mm", "mv", "dot"])
 def test_promoted_integer_contractions(tmp_path, name):
     """Check non-square shapes, sign extension, nonunit gains and batch reduction."""
     from m2m import convert
@@ -371,6 +371,10 @@ def test_promoted_integer_contractions(tmp_path, name):
     class Product(torch.nn.Module):
         def forward(self, x, y, bias):
             x, y, bias = x.int(), y.int(), bias.int()
+            if name == "mv":
+                return torch.mv(x, y) + bias
+            if name == "dot":
+                return torch.dot(x, y) + bias
             if name == "addmv":
                 return torch.addmv(bias, x, y, alpha=2, beta=-3)
             if name == "addbmm":
@@ -382,6 +386,8 @@ def test_promoted_integer_contractions(tmp_path, name):
             return torch.ops.aten._sparse_mm.default(x, y) + bias
 
     shapes = {
+        "mv": [(4, 5), (5,), (4,)],
+        "dot": [(5,), (5,), ()],
         "addmv": [(4, 5), (5,), (4,)],
         "addbmm": [(3, 4, 5), (3, 5, 2), (2,)],
         "linear": [(4, 5), (2, 5), (2,)],
@@ -420,3 +426,15 @@ def test_transpose_cannot_hide_intervening_arithmetic():
     product, = [op for op in module.walk() if op.name == "linalg.generic"
                 and any(n.name == "arith.muli" for n in op.body.block.ops)]
     assert product.inputs[1].type.element_type == builtin.i32
+
+
+@pytest.mark.parametrize("op", [torch.ops.aten.mv.default, torch.ops.aten.dot.default])
+def test_vector_float_decomposition_preserves_framework_choice(op):
+    from m2m.export import _integer_vector_product
+
+    original = dict(torch.export.default_decompositions())[op]
+    x = torch.tensor([1e8, 1.0, -1e8], dtype=torch.float32)
+    left = x.unsqueeze(0) if op is torch.ops.aten.mv.default else x
+    right = torch.ones_like(x)
+    actual = _integer_vector_product(original)(left, right)
+    torch.testing.assert_close(actual, original(left, right), rtol=0, atol=0)

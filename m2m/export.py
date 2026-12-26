@@ -66,11 +66,28 @@ def _inline_grad_regions(exported: Any) -> None:
 _FRAMEWORK_KERNELS = (torch.ops.aten.silu.default, torch.ops.aten.silu_.default)
 
 
+def _integer_vector_product(default):
+    """Preserve strided i32 dots as contractions instead of materializing every product."""
+    def product(left, right):
+        if (left.dtype == right.dtype == torch.int32
+                and left.layout == right.layout == torch.strided):
+            # mv and dot differ only in whether the result has a row dimension.
+            # Preserve PyTorch's default for floats and other accumulation types.
+            matrix = left.unsqueeze(0) if left.ndim == 1 else left
+            result = torch.mm(matrix, right.unsqueeze(1)).squeeze(1)
+            return result.squeeze(0) if left.ndim == 1 else result
+        return default(left, right)
+    return product
+
+
 def _decomposition_table(exported: Any) -> dict[Any, Any]:
     table = dict(torch.export.default_decompositions())
     for kernel in _FRAMEWORK_KERNELS:
         table.pop(kernel, None)
     table.update(export_gap_decompositions())
+    for op in (torch.ops.aten.mv.default, torch.ops.aten.dot.default):
+        if op in table:
+            table[op] = _integer_vector_product(table[op])
     default_assert = torch.ops.aten._assert_async.default
     if any(node.op == "call_function" and node.target is default_assert
            for module in exported.graph_module.modules()
