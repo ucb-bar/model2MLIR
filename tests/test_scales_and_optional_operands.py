@@ -100,3 +100,10 @@ def test_scales_and_absent_operands_match_torch(function, inputs):
     actual, expected = _interpret(function, inputs)
     # Below one bf16 rounding step, so an extra rounding in the half-precision addmm fails.
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+
+
+def test_an_alpha_computed_in_the_graph_is_not_folded_or_dropped():
+    numbers = torch.arange(6, dtype=torch.int32)
+    result = convert(_Call(lambda a, n: torch.add(a, a, alpha=n.item())), (numbers, torch.tensor(3)))
+    calls = [op.callee.root_reference.data for op in result.module.walk() if op.name == "func.call"]
+    assert calls == ["aten_add_Tensor"]

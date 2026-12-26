@@ -770,6 +770,8 @@ def _scaled_build2(float_name: str, int_name: str, meta: dict[str, Any]):
     product is rounded to the result type before the addition, as ATen's scalar kernels round it."""
     combine = _arith_build2(float_name, int_name)
     alpha = meta.get("_fx_kwargs", {}).get("alpha", _fx_arg(meta, 2, 1))
+    if not isinstance(alpha, (int, float)):
+        raise TypeError("alpha must be a literal number")  # one computed in the graph stays an opaque call
     if alpha == 1:
         return combine
 
