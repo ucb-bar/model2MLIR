@@ -168,6 +168,20 @@ def test_op_lowers_to_standard_dialects(name, fn, inputs):
     assert v.shape_ok, f"{name} result type {v.mlir_result_type} != eager {v.eager_shape}"
 
 
+def test_permute_counts_negative_axes_from_the_end():
+    """``linalg.transpose`` only takes axes from 0 to rank - 1; ATen also takes negative ones."""
+    import m2m
+    from xdsl.dialects.linalg import TransposeOp
+
+    class Permute(torch.nn.Module):
+        def forward(self, a):
+            return a.permute(0, -1, 1)
+
+    result = m2m.convert(Permute(), (torch.randn(2, 3, 4),))
+    (transpose,) = [op for op in result.module.walk() if isinstance(op, TransposeOp)]
+    assert transpose.permutation.get_values() == (0, 2, 1)
+
+
 @pytest.mark.parametrize("name,fn,inputs", DYNAMIC_CASES, ids=[c[0] for c in DYNAMIC_CASES])
 def test_dynamic_op_lowers_to_standard_dialects(name, fn, inputs):
     """Data-dependent ops lower to scf+tensor with a dynamic (?) dim -- no opaque calls."""

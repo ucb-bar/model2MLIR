@@ -39,6 +39,7 @@ from m2m.bundle import (
 )
 from m2m.export import copy_exported_program, export_module, is_exported_program
 from m2m.inspect import census
+from m2m.int_mm import any_stride_int_mm
 from m2m.workload import Workload, load_workload
 
 FORMATS = ("fp32", "int8", "as_authored")
@@ -470,6 +471,7 @@ def _record_marked_conversions(module, inputs):
     return recorded, [found[index] for index in range(len(found))]
 
 
+@any_stride_int_mm()
 def quantize_program(
     program: Any, recipe: Any, *, source: Any = None, record_pt2e: Callable[[str], None] | None = None,
 ) -> tuple[Any, dict[str, Any], list[np.ndarray], list[np.ndarray] | None]:
@@ -552,6 +554,7 @@ def _check_cpu_capability(workload: Workload) -> str:
     return observed
 
 
+@any_stride_int_mm()
 def capture(workload: str | Path | Workload, *, format: str, out: str | Path,
             recipe: str | Path | dict | None = None, seed: int | None = None,
             overrides: list[str] = (), allow_opaque: bool = False, conv_lowering: str | None = None,
