@@ -39,10 +39,7 @@ def test_native_im2col_tails(tmp_path, shape, kernel, dilation, padding, stride)
     x = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
     x.view(np.uint32).flat[:5] = [0x80000000, 0x7fc01234, 0x7f800000, 0xff800000, 0]
     expected = model(torch.from_numpy(x)).numpy()
-    try:
-        actual = native_activation(tmp_path, model, x, "-O2")
-    except pytest.skip.Exception as exc:
-        pytest.fail(str(exc))
+    actual = native_activation(tmp_path, model, x, "-O2")
     source = (tmp_path / "source.mlir").read_text()
     assert 'prov.aten = "aten.im2col.default"' in source
     assert source.count("linalg.generic") == 1
