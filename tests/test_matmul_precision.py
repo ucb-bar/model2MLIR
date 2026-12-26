@@ -171,15 +171,17 @@ def _execute(tmp_path, module, arrays):
         capture_output=True,
         text=True,
     )
+    runner = Path(translate).resolve().parents[1] / "lib"
     subprocess.run(
-        [clang, "-O2", "-fPIC", "-shared", str(ll), "-lm", "-o", str(so)],
+        [clang, "-O2", "-fPIC", "-shared", str(ll), "-lm",
+         f"-L{runner}", "-lmlir_c_runner_utils", f"-Wl,-rpath,{runner}", "-o", str(so)],
         check=True,
         capture_output=True,
         text=True,
     )
     library = ctypes.CDLL(str(so))
     entry = library._mlir_ciface_forward
-    entry.argtypes = [ctypes.c_void_p] * 3
+    entry.argtypes = [ctypes.c_void_p] * len(arrays)
     entry.restype = None
     desc = [_descriptor(a) for a in arrays]
     entry(*(ctypes.byref(d) for d in desc))
@@ -359,3 +361,62 @@ def test_batched_matmul_recovers_only_identity_extensions(tmp_path, dtype, batch
     arrays = [lhs.numpy(), rhs.numpy(), np.zeros_like(expected)]
     _execute(tmp_path, module, arrays)
     np.testing.assert_array_equal(arrays[-1], expected)
+
+
+@pytest.mark.parametrize("name", ["addmv", "addbmm", "linear", "einsum", "_sparse_mm"])
+def test_promoted_integer_contractions(tmp_path, name):
+    """Check non-square shapes, sign extension, nonunit gains and batch reduction."""
+    from m2m import convert
+
+    class Product(torch.nn.Module):
+        def forward(self, x, y, bias):
+            x, y, bias = x.int(), y.int(), bias.int()
+            if name == "addmv":
+                return torch.addmv(bias, x, y, alpha=2, beta=-3)
+            if name == "addbmm":
+                return torch.addbmm(bias, x, y, alpha=-2, beta=3)
+            if name == "linear":
+                return torch.nn.functional.linear(x, y, bias)
+            if name == "einsum":
+                return torch.einsum("mk,kn->mn", x, y) + bias
+            return torch.ops.aten._sparse_mm.default(x, y) + bias
+
+    shapes = {
+        "addmv": [(4, 5), (5,), (4,)],
+        "addbmm": [(3, 4, 5), (3, 5, 2), (2,)],
+        "linear": [(4, 5), (2, 5), (2,)],
+    }.get(name, [(4, 5), (5, 2), (4, 2)])
+    palette = np.array([-128, 127, -5, 0, 1, 17, -13], dtype=np.int8)
+    arrays = [np.resize(palette, shape) for shape in shapes]
+    model = Product()
+    args = tuple(map(torch.from_numpy, arrays))
+    expected = model(*args).numpy()
+    converted = convert(model, args)
+    assert not converted.opaque_calls
+    module = converted.module
+    module.verify()
+    products = [op for op in module.walk() if op.name == "linalg.generic"
+                and any(n.name == "arith.muli" for n in op.body.block.ops)
+                and any(t.data.value == "reduction" for t in op.iterator_types)]
+    assert len(products) == 1
+    assert [v.type.element_type for v in products[0].inputs] == [builtin.i8, builtin.i8]
+    function = next(op for op in module.ops if op.name == "func.func")
+    function.attributes["llvm.emit_c_interface"] = builtin.UnitAttr()
+    actual = np.empty_like(expected, order="C")
+    _execute(tmp_path, module, [*arrays, actual])
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_transpose_cannot_hide_intervening_arithmetic():
+    from m2m import convert
+
+    class Wide(torch.nn.Module):
+        def forward(self, x, y):
+            return x.int() @ (y.int() + 1024).T
+
+    args = (torch.ones(2, 3, dtype=torch.int8), torch.ones(5, 3, dtype=torch.int8))
+    module = convert(Wide(), args).module
+    module.verify()
+    product, = [op for op in module.walk() if op.name == "linalg.generic"
+                and any(n.name == "arith.muli" for n in op.body.block.ops)]
+    assert product.inputs[1].type.element_type == builtin.i32

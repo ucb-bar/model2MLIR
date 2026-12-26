@@ -1305,13 +1305,76 @@ def decompose_addmm(
     return DecompResult(ops=ops, result=bias_add.res[0], region_ids=region_ids)
 
 
-def _decompose_integer_addmm(operands, meta):
+def decompose_integer_matrix_sum(operands, meta, node_name):
+    """Normalize static i32 addmv and addbmm to one scaled matrix product.
+
+    addbmm contracts over both batch and K. Flatten those two axes in the
+    same order on both operands. Integer addition and multiplication modulo
+    2**32 allow reassociation. Floating-point products need a separate proof.
+    """
+    from xdsl.dialects.builtin import i32
+
+    options = meta.get("_fx_kwargs", {})
+    scales = (options.get("alpha", 1), options.get("beta", 1))
+    if (len(operands) != 3 or any(_t_elem(v) != i32 for v in operands)
+            or any(type(x) is not int or not -(1 << 63) <= x < 1 << 63 for x in scales)):
+        return _opaque_decomp("aten_matrix_sum", operands, meta, "matmul")
+    bias, lhs, rhs = operands
+    left, right = _shape_of(lhs), _shape_of(rhs)
+    vector = len(right) == 1
+    if any(d <= 0 for d in (*left, *right)) or (vector and len(left) != 2) or (
+            not vector and (len(left) != 3 or len(right) != 3)):
+        return _opaque_decomp("aten_matrix_sum", operands, meta, "matmul")
+    ops = []
+
+    def reshape(value, shape):
+        body, result = _emit_reshape(value, shape, i32)
+        ops.extend(body)
+        return result
+
+    if vector:
+        m, k = left
+        n = 1
+        rhs = reshape(rhs, [k, 1])
+        if _shape_of(bias):
+            bias = reshape(bias, [*_shape_of(bias), 1])
+    else:
+        batch, m, k = left
+        n = right[2]
+        result = TensorType(i32, [m, batch, k])
+        empty = _make_empty(result)
+        transpose = _storage_transpose(lhs, empty.results[0], DenseArrayBase.from_list(i64, [1, 0, 2]), result)
+        ops.extend([empty, transpose])
+        lhs = reshape(transpose.results[0], [m, batch * k])
+        rhs = reshape(rhs, [batch * k, n])
+    product = _decompose_integer_addmm([bias, lhs, rhs], meta, shape=[m, n])
+    ops.extend(product.ops)
+    result = reshape(product.result, [m]) if vector else product.result
+    return DecompResult(ops=ops, result=result, region_ids=product.region_ids, pattern_hint="addmm")
+
+
+def decompose_strided_sparse_addmm(operands, meta, node_name):
+    """ATen also routes strided inputs through _sparse_addmm. Require layout evidence."""
+    import torch
+    from xdsl.dialects.builtin import i32
+
+    args = meta.get("_fx_args", ())
+    if len(args) == 3 and all(
+        getattr(getattr(arg, "meta", {}).get("val"), "layout", None) == torch.strided
+        for arg in args
+    ) and all(_t_elem(v) == i32 for v in operands):
+        return _decompose_integer_addmm(operands, meta)
+    return _opaque_decomp("aten__sparse_addmm", operands, meta, "matmul")
+
+
+def _decompose_integer_addmm(operands, meta, *, shape=None):
     from xdsl.dialects.arith import AddiOp, ConstantOp, MuliOp
     from xdsl.dialects.builtin import IntegerAttr
 
     bias, lhs, rhs = operands
     elem = _t_elem(lhs)
-    shape = _static_shape(meta["val"].shape)
+    if shape is None:
+        shape = _static_shape(meta["val"].shape)
     options = meta.get("_fx_kwargs", {})
     alpha, beta = options.get("alpha", 1), options.get("beta", 1)
     maps = [_broadcast_map(shape, shape), _broadcast_map(_shape_of(bias) or [], shape)]
@@ -1405,6 +1468,50 @@ def _matmul_opmath_inputs(a, b, elem):
     return [], a, b, elem
 
 
+def _promoted_product_input(value, prefix):
+    """Commute an exact integer extension through value-preserving static layouts.
+
+    Rebuild only the contraction operand. Other users still see the wide tensor.
+    An intervening arithmetic operation or unknown shape ends the proof.
+    """
+    from xdsl.dialects.tensor import CollapseShapeOp, ExpandShapeOp
+
+    layouts = []
+    current = value
+    while isinstance(current.owner, (CollapseShapeOp, ExpandShapeOp, TransposeOp)):
+        op = current.owner
+        source = op.operands[0]
+        if (not isinstance(source.type, TensorType) or not isinstance(current.type, TensorType)
+                or _t_elem(source) != _t_elem(current)
+                or any(d <= 0 for d in (*_shape_of(source), *_shape_of(current)))):
+            return value, None
+        if isinstance(op, TransposeOp):
+            from xdsl.dialects.linalg.ops import YieldOp
+
+            body = op.regions[0].block
+            if (not isinstance(body.first_op, YieldOp) or body.first_op is not body.last_op
+                    or tuple(body.first_op.operands) != (body.args[0],)):
+                return value, None
+        layouts.append(op)
+        current = source
+    storage, extend = _integer_product_input(current)
+    if extend is None:
+        return value, None
+    elem = _t_elem(storage)
+    for op in reversed(layouts):
+        shape = _shape_of(op.results[0])
+        if isinstance(op, TransposeOp):
+            result = TensorType(elem, shape)
+            empty = _make_empty(result)
+            transpose = _storage_transpose(storage, empty.results[0], op.permutation, result)
+            prefix.extend([empty, transpose])
+            storage = transpose.results[0]
+        else:
+            ops, storage = _emit_reshape(storage, shape, elem)
+            prefix.extend(ops)
+    return storage, extend
+
+
 def _integer_product_input(value):
     """Recover an exact elementwise extension to express operand promotion inside the dot."""
     from xdsl.ir.affine import AffineMap
@@ -1462,8 +1569,8 @@ def _batched_matmul(a, b, *, batch_rank, transpose_b, out_shape, elem):
     integer = isinstance(elem, IntegerType)
     zero = ConstantOp(IntegerAttr(0, elem) if integer else FloatAttr(0.0, elem), elem)
     init = SplatOp(zero.result, [], rt)
-    a, extend_a = _integer_product_input(a) if integer else (a, None)
-    b, extend_b = _integer_product_input(b) if integer else (b, None)
+    a, extend_a = _promoted_product_input(a, prefix) if integer else (a, None)
+    b, extend_b = _promoted_product_input(b, prefix) if integer else (b, None)
     blk = Block(arg_types=[_t_elem(a), _t_elem(b), elem])
     lhs, rhs, acc_in = blk.args
     if extend_a:
@@ -7828,6 +7935,9 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten.log2.default": _make_math_unary("Log2Op", "log2"),
     # --- pre-wave-6 entries (kept) ---
     "aten.addmm.default": decompose_addmm,
+    "aten.addmv.default": decompose_integer_matrix_sum,
+    "aten.addbmm.default": decompose_integer_matrix_sum,
+    "aten._sparse_addmm.default": decompose_strided_sparse_addmm,
     "aten.linear.default": decompose_linear,
     "aten.gelu.default": decompose_gelu,
     "aten.add.Tensor": decompose_add_tensor,
