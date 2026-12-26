@@ -241,7 +241,8 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
             super().__init__()
             self.activation = quantization_spec(activation_spec, is_weight=False, eps=eps)
             self.weight = quantization_spec(weight_spec, is_weight=True, eps=eps)
-            self.interlayer = Interlayer(self.activation, eps) if body.get("interlayer") else None
+            self.interlayer = Interlayer(self.activation, eps, body["interlayer"]["rectified_zero"]) \
+                if body.get("interlayer") else None
             self.epilogue = Epilogue(body["epilogue"], activation_spec=self.activation, interlayer=self.interlayer) \
                 if body.get("epilogue") else None
             self.annotated = {CONTRACTION: 0, OPERAND_SUM: 0, WINDOW_MEAN: 0}

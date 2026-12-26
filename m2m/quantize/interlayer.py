@@ -33,8 +33,8 @@ SETTLE_VALUES = 1 << 16
 def check(block: Any) -> None:
     from m2m.quantize.recipe import RecipeError
 
-    if not isinstance(block, Mapping) or dict(block) != {"schema": SCHEMA, "rectified_zero": LOW}:
-        raise RecipeError(f"interlayer: an {SCHEMA} block with rectified_zero {LOW}")
+    if not isinstance(block, Mapping) or dict(block) not in ({"schema": SCHEMA, "rectified_zero": zero} for zero in (LOW, 0)):
+        raise RecipeError(f"interlayer: an {SCHEMA} block with rectified_zero {LOW} or 0")
 
 
 def step_observer() -> type:
@@ -57,7 +57,7 @@ def step_observer() -> type:
 class Interlayer:
     """The sums and pools of one graph that stay on integer grids."""
 
-    def __init__(self, activation: Any, eps: float):
+    def __init__(self, activation: Any, eps: float, zero: int = LOW):
         import torch
         from torchao.quantization.pt2e import HistogramObserver, MinMaxObserver
         from torchao.quantization.pt2e.quantizer import QuantizationSpec
@@ -72,9 +72,13 @@ class Interlayer:
             return QuantizationSpec(dtype=torch.int8, observer_or_fake_quant_ctr=observer.with_args(eps=eps),
                                     quant_min=LOW, quant_max=HIGH, qscheme=scheme)
 
-        self.shifted = spec(MinMaxObserver if minmax else HistogramObserver, torch.per_tensor_affine)
+        # A rectified value uses every code when its zero is the lowest one. A padded window that reads it
+        # needs zero to be stored as zero, which costs it half the codes.
+        self.zero = zero
+        rectified = torch.per_tensor_affine if zero else torch.per_tensor_symmetric
+        self.shifted = spec(MinMaxObserver if minmax else HistogramObserver, rectified)
         settled = step_observer()
-        self.sum_specs = {True: spec(settled, torch.per_tensor_affine), False: spec(settled, torch.per_tensor_symmetric)}
+        self.sum_specs = {True: spec(settled, rectified), False: spec(settled, torch.per_tensor_symmetric)}
         self.last: dict[Any, Any] = {}      # selected sum -> the node whose value it stores
         self.group: dict[Any, Any] = {}     # that node -> the first one sharing its step
         self.pooled: dict[Any, Any] = {}    # value read by a max pool -> the pool
@@ -157,7 +161,7 @@ class Interlayer:
         observers = {row["node"]: next(prepared.get_submodule(u.target) for u in nodes[row["last"]].users
                                        if u.op == "call_module") for row in self.sums}
         ratios = torch.logspace(-1.5, 0, 64, dtype=torch.float64).tolist()
-        candidates = {name: [r * max(abs(float(o.min_val)), abs(float(o.max_val))) / (HIGH - (LOW if row["relu"] else 0))
+        candidates = {name: [r * max(abs(float(o.min_val)), abs(float(o.max_val))) / (HIGH - (self.zero if row["relu"] else 0))
                              for r in ratios]
                       for name, row in rows.items() for o in (observers[name],)}
         lost = {name: torch.zeros(len(ratios), dtype=torch.float64) for name in rows}
@@ -165,14 +169,14 @@ class Interlayer:
         generator = torch.Generator().manual_seed(0)
 
         def observe(row: dict[str, Any], values: list[Any]) -> None:
-            zero = LOW if row["relu"] else 0
+            zero = self.zero if row["relu"] else 0
             exact = values[0] + values[1]
             exact = exact.clamp(min=0) if row["relu"] else exact
             energy[row["node"]] += float(exact.square().mean())
             for index, step in enumerate(candidates[row["node"]]):
                 codes = sum(torch.clamp(torch.round(v / step), LOW - z, HIGH - z)
                             for v, kept in zip(values, row["stored"]) for z in (zero if kept else 0,))
-                codes = torch.clamp(codes, LOW - zero, HIGH - zero)
+                codes = torch.clamp(codes, 0 if row["relu"] else LOW, HIGH - zero)  # the rectifier is the lower clamp
                 lost[row["node"]][index] += float((codes * step - exact).square().mean())
 
         class Watch(torch.fx.Interpreter):

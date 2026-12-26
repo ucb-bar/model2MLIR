@@ -13,7 +13,7 @@ TINY = Path(__file__).parent / "fixtures" / "workloads" / "tiny_mix"
 
 def test_repository_workloads_declare_the_current_schema():
     names = sorted(p.name for p in REPOSITORY_WORKLOADS.iterdir() if (p / "workload.toml").is_file())
-    assert names == ["resnet50_v1_5", "smolvla", "tiny_llama"]
+    assert names == ["resnet18", "resnet50_v1_5", "smolvla", "tiny_llama"]
     for name in names:
         workload = load_workload(name)
         assert workload.name == name and workload.entry == "model:build"

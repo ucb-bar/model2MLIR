@@ -36,25 +36,40 @@ class Block(nn.Module):
         return self.relu(y)
 
 
+class Basic(nn.Module):
+    """Two padded 3x3 convolutions: the first one of the next block reads the stored sum through its border."""
+
+    def __init__(self, inputs, outputs):
+        super().__init__()
+        self.a, self.b = nn.Conv2d(inputs, outputs, 3, padding=1), nn.Conv2d(outputs, outputs, 3, padding=1)
+        self.shortcut = nn.Conv2d(inputs, outputs, 1) if inputs != outputs else nn.Identity()
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x):
+        y = self.b(self.relu(self.a(x)))
+        y += self.shortcut(x)
+        return self.relu(y)
+
+
 class Net(nn.Module):
-    def __init__(self):
+    def __init__(self, block=Block):
         super().__init__()
         self.stem, self.relu, self.pool = nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(inplace=True), nn.MaxPool2d(3, 2, 1)
-        self.blocks, self.fc = nn.Sequential(Block(16, 32), Block(32, 32)), nn.Linear(32, 10)
+        self.blocks, self.fc = nn.Sequential(block(16, 32), block(32, 32)), nn.Linear(32, 10)
         self.mean = nn.AdaptiveAvgPool2d((1, 1))
 
     def forward(self, x):
         return self.fc(torch.flatten(self.mean(self.blocks(self.pool(self.relu(self.stem(x))))), 1))
 
 
-def program(raw, monkeypatch=None):
+def program(raw, monkeypatch=None, block=Block):
     """The integer program, its record, and the plain dequantize/float/quantize graph PT2E made."""
     from m2m.capture import quantize_program
     from m2m.quantize.interlayer import Interlayer
     from m2m.workload import Program
 
     torch.manual_seed(0)
-    model, inputs = Net().eval(), (torch.randn(1, 3, 16, 16),)
+    model, inputs = Net(block).eval(), (torch.randn(1, 3, 16, 16),)
     calibration = [(torch.randn(1, 3, 16, 16),) for _ in range(4)] + [inputs]
     plain = []
     if monkeypatch is not None:
@@ -118,6 +133,31 @@ def test_sums_and_pools_match_the_float_form_and_import_without_opaque_calls(mon
 
     conversion = m2m.convert(integer, inputs)
     assert not conversion.opaque_calls and "arith.maxsi" in conversion.mlir_text
+
+
+def test_a_padded_window_reads_a_rectified_sum_only_when_its_zero_is_stored_as_zero():
+    raw = recipe()
+    with pytest.raises(ValueError, match="zero point 0"):  # a border of zeros would read as the value of code 0
+        program(raw, block=Basic)
+    raw["interlayer"]["rectified_zero"] = 0
+    integer, record, golden, _, inputs = program(raw, block=Basic)
+    del record["interlayer"]["shared_steps"]
+    assert record["interlayer"] == {"narrowed_branches": 3, "sums": 2, "max_pools": 1, "means": 1, "integer_exits": 7}
+    aten = torch.ops.aten
+    wide = stored(integer, inputs, lambda n: n.target == aten.add.Tensor
+                  and all(a.target == aten._to_copy.default and a.kwargs["dtype"] == torch.int32 for a in n.args))
+    sums = stored(integer, inputs, lambda n: n.target == aten.clamp.default and n.args[1:] == (0, 127))
+    pool, = stored(integer, inputs, lambda n: n.target == aten.max_pool2d.default)
+    # No code is shifted, so the clamp at zero is the rectifier and a sum is the plain sum of its branch codes.
+    assert len(wide) == len(sums) == 2 and all(torch.equal(total.clamp(0, 127), got) for total, got in zip(wide, sums))
+    assert pool.min() == 0 and pool.max() > 0
+    padded = [n for n in integer.graph.nodes if n.target == aten.conv2d.default and any(n.args[4])]
+    assert len(padded) == 5 and not m2m.convert(integer, inputs).opaque_calls
+    torch.manual_seed(0)
+    with torch.no_grad():
+        codes, exact = integer(*inputs), Net(Basic).eval()(*inputs)
+    # Half of the codes still hold the sums: a step that is too small would cut them off at the top.
+    assert np.array_equal(codes.numpy(), golden[0]) and torch.cosine_similarity(codes, exact).item() > 0.995
 
 
 def test_refinement_only_changes_stored_values():
