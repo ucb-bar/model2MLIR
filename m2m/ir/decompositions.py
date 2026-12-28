@@ -2507,6 +2507,13 @@ def _make_fill(value_idx: int):
     return f
 
 
+def _sum_type(elem):
+    """The type that PyTorch adds up numbers of ``elem`` in: FP32 for shorter floats."""
+    from xdsl.dialects.builtin import AnyFloat
+
+    return Float32Type() if isinstance(elem, AnyFloat) and elem.bitwidth < 32 else elem
+
+
 def decompose_mean_dim(operands, meta, node_name):
     """aten.mean.dim(input, dims, keepdim?) -> sum-reduce / count (family: reduce)."""
     from xdsl.dialects.arith import AddfOp, DivfOp
@@ -2536,11 +2543,15 @@ def decompose_mean_dim(operands, meta, node_name):
         rsh = in_shape[:-1]
         ops, summ = _elementwise([], TensorType(elem, rsh), default_x86_inner_sum(x, in_shape))
     else:
-        ops, summ, rsh = _reduce(x, in_shape, dims, 0.0, AddfOp, elem)
+        ops, wide = [], _sum_type(elem)
+        if wide != elem:
+            ops, x = _cast_tensor(x, in_shape, wide)
+        rops, summ, rsh = _reduce(x, in_shape, dims, 0.0, AddfOp, wide)
+        ops += rops
     count = 1
     for d in dims:
         count *= in_shape[d]
-    rt = TensorType(elem, rsh)
+    rt = TensorType(_t_elem(summ), rsh)
     sp = _splat_scalar(float(count), rt)
     if sp is None:
         return _opaque_decomp("aten_mean_dim", operands, meta, "reduce", pattern_hint="reduce_mean")
@@ -2550,6 +2561,9 @@ def decompose_mean_dim(operands, meta, node_name):
         return _opaque_decomp("aten_mean_dim", operands, meta, "reduce", pattern_hint="reduce_mean")
     ops += dv[0]
     res = dv[1]
+    if _t_elem(res) != elem:
+        rops, res = _cast_tensor(res, rsh, elem)
+        ops += rops
     if rsh != out_shape:  # keepdim -> reshape to insert size-1 dims
         res = _keepdim_reshape(ops, res, rsh, out_shape, elem)
         if res is None:
@@ -5813,9 +5827,15 @@ def decompose_sum_dim(operands, meta, node_name):
     else:
         dims = list(dims)
     dims = [d % len(in_shape) for d in dims]
-    rops, summ, rsh = _reduce(x, in_shape, dims, 0, add_cls, elem)
+    wide = _sum_type(elem)
+    if wide != elem:
+        rops, x = _cast_tensor(x, in_shape, wide)
+        ops += rops
+    rops, res, rsh = _reduce(x, in_shape, dims, 0, add_cls, wide)
     ops += rops
-    res = summ
+    if wide != elem:
+        rops, res = _cast_tensor(res, rsh, elem)
+        ops += rops
     if rsh != out_shape:
         res = _keepdim_reshape(ops, res, rsh, out_shape, elem)
         if res is None:

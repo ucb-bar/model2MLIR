@@ -75,3 +75,17 @@ def test_contiguous_fp32_mean_matches_default_x86_source(width):
                 assert observed.view(np.uint32) == expected.view(np.uint32)
     finally:
         torch.set_num_threads(previous)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("name", ["mean", "sum"])
+def test_short_floats_are_added_in_fp32(name, dtype):
+    """A sum of 2048 numbers in BF16 stops growing after a few hundred of them."""
+    class Total(torch.nn.Module):
+        def forward(self, x):
+            return getattr(x, name)(-1, keepdim=True)
+
+    result = convert(Total(), (torch.ones(2, 2048, dtype=dtype),))
+    ops = list(result.module.walk())
+    assert {str(op.results[0].type) for op in ops if op.name in ("arith.addf", "arith.divf")} == {"f32"}
+    assert not result.opaque_calls and sum(op.name == "arith.truncf" for op in ops) == 1
