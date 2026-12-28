@@ -36,6 +36,7 @@ def copy_into(kind):
 
 CASES = {
     "copy_f64_to_f32": (copy_into(torch.float32), torch.ones(3, dtype=torch.float64)),
+    "bf16_to_f16": (lambda x: x.half(), torch.ones(3, dtype=torch.bfloat16)),
     "copy_i64_to_i8": (copy_into(torch.int8), torch.ones(3, dtype=torch.int64)),
     "copy_u8_to_i32": (copy_into(torch.int32), torch.full((3,), 200, dtype=torch.uint8)),
     "permute_negative": (lambda x: x.permute(0, -1, 1), torch.ones(2, 3, 4)),

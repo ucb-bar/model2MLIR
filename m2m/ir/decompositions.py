@@ -340,6 +340,10 @@ def _cast_scalar_arg(x, dst, *, source_unsigned=False):
         return [zero, op], op.results[0]
 
     if isinstance(src, floats) and isinstance(dst, floats):
+        if dst.bitwidth == src.bitwidth:  # bf16 and f16: each extends only to a wider type
+            wide = ExtFOp(x, Float32Type())
+            op = TruncFOp(wide.result, dst)
+            return [wide, op], op.result
         op = TruncFOp(x, dst) if dst.bitwidth < src.bitwidth else ExtFOp(x, dst)
     elif isinstance(src, IntegerType) and isinstance(dst, floats):
         # i1 is a boolean: signed conversion would turn True into -1.
