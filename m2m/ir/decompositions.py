@@ -8164,6 +8164,7 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten._to_copy.default": decompose_to_copy,
     "aten.to.dtype": decompose_to_copy,           # dtype cast (quantization dequant path)
     "aten.to.dtype_layout": decompose_to_copy,
+    "aten.type_as.default": decompose_to_copy,     # cast to the dtype of the reference operand
     # in-place arithmetic variants (functionalized) -- same lowering as out-of-place
     "aten.add_.Tensor": decompose_add_tensor,
     "aten.mul_.Tensor": decompose_mul_tensor,
