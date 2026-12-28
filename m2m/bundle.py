@@ -141,6 +141,49 @@ def _load_tensors(path: Path):
         return {key: data[key] for key in data.files}
 
 
+def _binding_problems(manifest):
+    programs = manifest.get("programs", [])
+    positions = {row["name"]: index for index, row in enumerate(programs)}
+    if not positions or len(positions) != len(programs):
+        yield "programs must be non-empty and uniquely named"
+    initial, feedback = set(), set()
+    for field in ("bindings", "feedback_bindings"):
+        bindings = manifest.get(field, [])
+        if not isinstance(bindings, list):
+            yield f"{field} must be a list"
+            continue
+        for binding in bindings:
+            try:
+                source, target = binding["from"], binding["to"]
+                producer, consumer = positions[source["program"]], positions[target["program"]]
+                result, ordinal = source["result"], target["input"]
+            except (KeyError, TypeError):
+                yield f"{field} contains a binding with an invalid or unknown endpoint"
+                continue
+            recurrent = producer == consumer
+            if field == "feedback_bindings" and not recurrent:
+                yield f"feedback binding {binding} must stay in one phase"
+                continue
+            if producer > consumer:
+                yield f"binding {binding} reads a later program"
+                continue
+            inputs = [row for row in programs[consumer]["arguments"] if row["kind"] == "input"]
+            results = programs[producer]["results"]
+            if (type(result) is not int or type(ordinal) is not int
+                    or not 0 <= result < len(results) or not 0 <= ordinal < len(inputs)):
+                yield f"binding {binding} names a missing result or input"
+                continue
+            seen = feedback if recurrent else initial
+            sink = consumer, ordinal
+            if sink in seen:
+                yield f"binding {binding} duplicates a {'feedback' if recurrent else 'initial'} source"
+            seen.add(sink)
+            output, port = results[result], inputs[ordinal]
+            if (output["dtype"], output["shape"]) != (port["dtype"], port["shape"]):
+                yield (f"binding {binding}: result {output['dtype']}{output['shape']} feeds input "
+                       f"{port['dtype']}{port['shape']}")
+
+
 def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False,
                     dialects: tuple[Dialect, ...] = ()) -> dict[str, Any]:
     """Check a bundle against the contract; returns ``bundle.json`` or raises ``BundleError``."""
@@ -243,6 +286,8 @@ def validate_bundle(bundle_dir: str | Path, *, allow_opaque: bool = False,
             declared = {"dtype": row["dtype"], "shape": row["shape"]}
             if golden is None or _tensor_entry(golden) != declared or not _matches_ir(declared, actual):
                 problems.append(f"{name}: result {row['index']} golden does not match {actual}")
+    if not problems:
+        problems.extend(_binding_problems(manifest))
     if problems:
         raise BundleError("; ".join(problems))
     return manifest

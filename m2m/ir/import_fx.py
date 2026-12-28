@@ -74,6 +74,7 @@ from m2m.ir.decompositions import (
     reset_region_counters,
     without_empty_slices,
 )
+from m2m.ir.float_storage import FORMATS, stored_bytes
 
 
 
@@ -107,7 +108,7 @@ _reg("logical", "logical_and", "logical_not")
 _reg("bitwise", "bitwise_and", "bitwise_xor", "bitwise_not", "bitwise_right_shift")
 _reg("reduce", "reduce", "reduce_sum", "reduce_mean", "reduce_prod", "sum", "mean", "any", "bool_reduce")
 _reg("arg_reduce", "aten_min_dim", "aten_max_dim", "aten_argmin", "aten_argmax")
-_reg("contraction", "matmul", "batch_matmul", "int_matmul", "addmm", "linear",
+_reg("contraction", "matmul", "batch_matmul", "int_matmul", "ordered_matmul", "addmm", "linear",
      "conv2d", "convolution", "convolution_im2col_matmul",
      "weight_int8pack_mm", "weight_int4pack_mm", "weight_int4pack_qm")
 _reg("normalization", "softmax", "layer_norm", "batch_norm")
@@ -291,6 +292,10 @@ _COMPLEX_AWARE_TARGETS = frozenset({
     "aten.view_as_real_copy.default",
     "aten.mul.Tensor",
 })
+
+# PyTorch stores the codes of small floats as int8. An encoder returns them with their float type in the IR, and only these
+# operators may see that type. To every other one, and to the caller, a code is a byte.
+_CODE_AWARE_TARGETS = frozenset({"m2m_float.matmul.default", "m2m_float.decode.default"})
 
 
 def _is_complex_meta(val: Any) -> bool:
@@ -635,9 +640,29 @@ class FXImporter:
                 )
             )
 
+        codes: dict[str, tuple[SSAValue, SSAValue]] = {}
+
+        def read_codes(node, typed):
+            """Let ``node`` read codes of small floats with their type, or as the bytes that PyTorch sees."""
+            for source in node.all_input_nodes:
+                if source.name not in codes:
+                    value = value_map.get(source.name)
+                    kind = getattr(getattr(value, "type", None), "element_type", None)
+                    if typed or getattr(kind, "name", None) not in FORMATS or source.meta["val"].dtype != torch.int8:
+                        continue
+                    ops, stored = stored_bytes(value)
+                    for op in ops:
+                        _forward_fx_meta(op, source.meta, "dtype_cast")
+                        block.add_op(op)
+                        self.operations[op] = source.name
+                    codes[source.name] = value, stored
+                value_map[source.name] = codes[source.name][0 if typed else 1]
+
         # Process call_function nodes
         for node in call_nodes:
             target_str = _canonicalize_fx_target_str(str(node.target))
+            if node.target is not operator.getitem:
+                read_codes(node, target_str in _CODE_AWARE_TARGETS)
             # Exported data-dependent dimensions carry runtime constraints. Do
             # not silently drop the SymInt chain merely because it has no
             # TensorType result: its assertions restrict valid model inputs.
@@ -1040,6 +1065,7 @@ class FXImporter:
         # Add return
         ret_values: list[SSAValue] = []
         if output_nodes:
+            read_codes(output_nodes[0], False)
             out_args = output_nodes[0].args[0] if output_nodes[0].args else ()
             if not isinstance(out_args, (tuple, list)):
                 out_args = (out_args,)

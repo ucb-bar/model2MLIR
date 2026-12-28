@@ -37,10 +37,10 @@ def _capture(args: argparse.Namespace) -> int:
         print(f"m2m capture: {error}", file=sys.stderr)
         return 1
     except ModuleNotFoundError as error:
-        if error.name != "torchao" or args.format != "int8":
+        if error.name != "torchao" or args.format not in ("int8", "policy"):
             raise
-        print("m2m capture: int8 requires TorchAO in this Python environment. Install m2m with the [quant] extra.",
-              file=sys.stderr)
+        print(f"m2m capture: {args.format} requires TorchAO in this Python environment. "
+              "Install m2m with the [quant] extra.", file=sys.stderr)
         return 1
     print(out)
     if args.inspect:
@@ -113,10 +113,12 @@ def main(argv: list[str] | None = None) -> int:
         description="Capture a workload with its input tensors, CPU goldens, MLIR and provenance.",
     )
     capture.add_argument("workload", help="workload name under workloads/ or a directory")
-    capture.add_argument("--format", choices=("fp32", "int8", "as_authored"), required=True,
-                         help="use TorchAO PT2E calibration for int8, preserve supplied arithmetic for as_authored")
+    capture.add_argument("--format", choices=("fp32", "int8", "as_authored", "policy"), required=True,
+                         help="use TorchAO PT2E calibration for int8, preserve supplied arithmetic for as_authored, "
+                              "choose the formats of each matrix product for policy")
     capture.add_argument("--out", required=True, type=Path)
-    capture.add_argument("--recipe", type=Path, help="quantization recipe JSON for int8 (default: static W8A8)")
+    capture.add_argument("--recipe", type=Path, help="quantization recipe JSON for int8 (default: static W8A8), or the "
+                                                        "format_policy JSON for policy")
     capture.add_argument("--seed", type=int)
     capture.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                          help="override a workload parameter")
@@ -159,8 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     invocation = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(invocation)
     if args.command == "capture":
-        if args.recipe is not None and args.format != "int8":
-            capture.error("--recipe requires --format int8")
+        if args.recipe is not None and args.format not in ("int8", "policy"):
+            capture.error("--recipe requires --format int8 or policy")
         if args.baseline is not None and not args.inspect:
             capture.error("--baseline requires --inspect")
         args.invocation = invocation

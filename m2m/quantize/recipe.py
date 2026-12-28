@@ -58,12 +58,12 @@ DEFAULT_RECIPE: dict[str, Any] = {
 }
 
 _REALIZED = {"schema", "status", "activation", "weight", "families", "accumulator_dtype", "bias_domain",
-             "epilogue", "dynamic", "float_island", "recovery", "framework_capture_policy",
+             "epilogue", "interlayer", "dynamic", "float_island", "recovery", "framework_capture_policy",
              "software_admission"}
 _RECORDED = {"why", "methodology", "recipe_sha256", "target", "unit", "unquantized", "underivable",
              "software_numerical_engine"}
 _TENSOR_FIELDS = {"dtype", "mode", "granularity", "symmetric", "observer", "quant_min", "quant_max",
-                  "block", "channels_per_scale"}
+                  "block", "channels_per_scale", "rounding"}
 _DYNAMIC_FIELDS = {"schema", "families", "scales", "planes", "smooth", "site_agreement"}
 _PLANE_SELECTORS = {"softmax_output", "operand", "softmax_partner", "residual_operand"}
 
@@ -134,6 +134,8 @@ def _tensor_spec(spec: Any, *, role: str) -> None:
             raise RecipeError("weight.granularity: 'tensor' or 'channel'")
         if observer not in (None, "minmax"):
             raise RecipeError("weight.observer: 'minmax' (a stored weight is observed once)")
+    if spec.get("rounding") not in (None, "nearest") and (role != "weight" or spec["rounding"] != "gptq"):
+        raise RecipeError(f"{role}.rounding: weights round to 'nearest' or by 'gptq'")
     group = spec.get("channels_per_scale")
     if group is not None and (role != "weight" or granularity != "channel" or type(group) is not int or group < 1):
         raise RecipeError(f"{role}.channels_per_scale: a positive integer on weight channel scales")
@@ -198,11 +200,17 @@ def _validate(raw: Mapping[str, Any]) -> None:
             check(raw["epilogue"])
         except EpilogueError as error:
             raise RecipeError(f"epilogue: {error}") from error
+    if raw.get("interlayer") is not None:
+        from m2m.quantize.interlayer import check as check_interlayer
+
+        check_interlayer(raw["interlayer"])
+        if not raw.get("epilogue") or OPERAND_SUM not in families or raw["activation"]["quant_min"] != -128:
+            raise RecipeError("interlayer: needs an epilogue, the operand_sum family and full int8 activations")
     recovery = raw.get("recovery")
     if recovery is not None:
         if not isinstance(recovery, Mapping):
             raise RecipeError("recovery: expected an object")
-        if active := sorted(key for key, value in recovery.items() if value):
+        if active := sorted(key for key, value in recovery.items() if value and key != "bias_correction"):
             raise RecipeError(f"recovery: {active} are not realized")
     island = raw.get("float_island")
     if island is not None:
@@ -217,9 +225,11 @@ def _validate(raw: Mapping[str, Any]) -> None:
         policy = {}
     if not isinstance(policy, Mapping):
         raise RecipeError("framework_capture_policy: expected an object")
-    if set(policy) - {"calibration_count", "observer_epsilon", "basis"}:
-        raise RecipeError(f"framework_capture_policy: fields {sorted(set(policy) - {'calibration_count', 'observer_epsilon', 'basis'})} "
-                          "are not realized")
+    if unknown := sorted(set(policy) - {"calibration_count", "observer_epsilon", "rounding_samples", "basis"}):
+        raise RecipeError(f"framework_capture_policy: fields {unknown} are not realized")
+    rounding = policy.get("rounding_samples", 1)
+    if type(rounding) is not int or rounding < 1:
+        raise RecipeError("framework_capture_policy.rounding_samples: a positive integer")
     count = policy.get("calibration_count", DEFAULT_CALIBRATION_COUNT)
     epsilon = policy.get("observer_epsilon", DEFAULT_OBSERVER_EPSILON)
     if type(count) is not int or count < 1:

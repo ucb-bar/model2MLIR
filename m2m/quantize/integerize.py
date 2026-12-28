@@ -15,6 +15,11 @@ from itertools import count, product
 from typing import Any
 
 
+def keeps_whole_window(rank: int, groups: int, dilation: Any, *zeros: Any) -> bool:
+    """Whether a convolution stays one integer convolution. PyTorch has no dilated i32 convolution."""
+    return rank == 2 and groups == 1 and tuple(dilation) == (1, 1) and not any(map(any, zeros))
+
+
 def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, dict[str, Any]]:
     """Rewrite 8-bit linear, convolution and static matmul contractions in place.
 
@@ -26,9 +31,9 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
     must be per tensor. Frozen per-output-channel weight scales and zero points are
     supported; a scale along the reduction dimension cannot be factored out.
 
-    A convolution has one to three spatial dimensions and any number of groups; each
-    group is one integer product. The ``conv2d`` counts cover every rank, the
-    ``matmul`` counts ``addmm``.
+    A convolution has one to three spatial dimensions and any number of groups. It stays one
+    integer convolution where ``keeps_whole_window`` says so, and otherwise each group is one
+    integer product. The ``conv2d`` counts cover every rank, the ``matmul`` counts ``addmm``.
 
     Every product is ``i8 x i8 -> i32``. uint8 codes are shifted to int8, and zero points
     become i32 corrections of the plain product, so a target needs no other multiply.
@@ -74,7 +79,7 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
         "matmul_seen": 0, "matmul_integerized": 0,
         "quantized_contractions_seen": 0,
         "quantized_contractions_integerized": 0,
-        "integer_mm_emitted": 0,
+        "integer_mm_emitted": 0, "integer_conv_emitted": 0,
         "max_reduction_k": 0,
     }
 
@@ -344,6 +349,11 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
             activation = _signed(activation, operands[0].args[5])
             weight = _signed(weight, operands[1].args[5 if weight_axis is None else 6])
             activation_zero = activation_zeros[0]
+            whole = kind == "conv2d" and keeps_whole_window(rank, groups, dilation, activation_zeros, weight_zeros)
+            if kind == "conv2d":
+                image = activation if batched else graph.call_function(
+                    torch.ops.aten.unsqueeze.default, args=(activation, 0))
+                positions = n * math.prod(out_size)
             # One matrix for every row of the activation: a single product over all its rows.
             flat = kind == "linear" or kind == "matmul" and len(weight_shape) == 2 < len(activation_shape)
             if flat:
@@ -353,17 +363,25 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
                 )
                 rhs = weight if kind == "matmul" else graph.call_function(
                     torch.ops.aten.transpose.int, args=(weight, 0, 1))
+            elif whole:
+                # The window stays one integer convolution. Its result leaves as positions by filters.
+                wide = [graph.call_function(torch.ops.aten._to_copy.default, args=(value,), kwargs={"dtype": torch.int32})
+                        for value in (image, weight)]
+                accumulator = graph.call_function(
+                    torch.ops.aten.conv2d.default, args=(*wide, None, list(stride), list(padding)))
+                accumulator = graph.call_function(torch.ops.aten.permute.default, args=(accumulator, [0, 2, 3, 1]))
+                accumulator = graph.call_function(torch.ops.aten.reshape.default, args=(accumulator, [positions, cout]))
+                counts["integer_conv_emitted"] += 1
             elif kind == "conv2d":
                 # Every int8 value is exactly representable as f32, but no float
                 # im2col is needed: zero-pad, slice and concatenate on int8 itself.
-                padded = activation if batched else graph.call_function(
-                    torch.ops.aten.unsqueeze.default, args=(activation, 0))
+                padded = image
                 if any(padding):
                     padded = graph.call_function(
                         torch.ops.aten.constant_pad_nd.default,
                         args=(padded, [extent for extent in reversed(padding) for _ in range(2)], activation_zero),
                     )
-                positions, taps = n * math.prod(out_size), math.prod(kernel)
+                taps = math.prod(kernel)
                 channels_last = [0, *range(2, rank + 2), 1]
                 patches = []
                 for tap in product(*(range(extent) for extent in kernel)):
@@ -415,7 +433,7 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
                         weight_zeros[group * group_out:(group + 1) * group_out]
                     products.append(_product(patch, kernels, activation_zero, zeros))
                 accumulator = graph.call_function(torch.ops.aten.cat.default, args=(products, 1))
-            else:
+            elif not whole:
                 accumulator = _product(lhs, rhs, activation_zero, weight_zeros)
             value = graph.call_function(
                 torch.ops.aten._to_copy.default,
@@ -477,7 +495,7 @@ def integerize_pt2e(model: Any, example_inputs: tuple[Any, ...]) -> tuple[Any, d
                                "weight": weight_qparams, "reduction_k": reduction,
                                "accumulator_dtype": "torch.int32", "output_dtype": "torch.float32"})
 
-    if counts["integer_mm_emitted"]:
+    if counts["integer_mm_emitted"] or counts["integer_conv_emitted"]:
         graph.eliminate_dead_code()
         graph.lint()
         model.recompile()

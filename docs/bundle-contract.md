@@ -9,13 +9,13 @@ complete interface between the two: a consumer never imports `m2m`.
 <bundle>/
   bundle.json                       manifest; read it first
   workload.toml                     the resolved workload configuration (after --set)
-  recipe.json                       int8 only: the applied quant_recipe (docs/recipe.md)
+  recipe.json                       int8 and policy: the applied quant_recipe or format_policy (docs/recipe.md)
   programs/<name>/
     model.mlir                      one public func.func @forward, MLIR generic form
     weights.safetensors             every non-input argument, keyed by argument name
     inputs.npz                      every user input, keyed by argument name
     outputs.npz                     golden outputs out0, out1, ... of the converted program
-    reference_fp32.npz              int8 only: the float program's outputs on the same inputs
+    reference_fp32.npz              int8 and policy: the float program's outputs on the same inputs
     int8_conversions.npz            when marked: c0, c1, ... for the float -> int8 conversions
     source.pt2                     optional: deployed PyTorch export from --keep-exports
     pytorch.fx.py                  optional: original FX text from --emit-fx
@@ -52,11 +52,12 @@ unique and consecutive from zero in each program.
 | `m2m` | `version`, `git_commit` (`-dirty` when `m2m/` had local changes) |
 | `environment` | `packages`: versions of torch, torchao, xdsl, numpy and the workload's requirements; `cpu_capability`: the ATen CPU kernel set the capture ran with (`ATEN_CPU_CAPABILITY`, from the workload's `[environment]`); `threads`: 1 |
 | `workload` | `name`, `seed`, resolved `params`, `config_sha256` of the source `workload.toml` |
-| `format` | `"fp32"`, `"int8"` or `"as_authored"` |
-| `quantization` | int8: `recipe` = `{path, schema, sha256}`; fp32: `null` |
+| `format` | `"fp32"`, `"int8"`, `"as_authored"` or `"policy"` |
+| `quantization` | int8 and policy: `recipe` = `{path, schema, sha256}`; fp32: `null` |
 | `ir` | `level` `"linalg-on-tensors"`, `form` `"generic"`, `quant_dialect` |
 | `programs[]` | one entry per program, in execution order (below) |
 | `bindings[]` | data flow between programs (below); empty for a single program |
+| `feedback_bindings[]` | optional output-to-input edges for later invocations of the same program |
 | `timing` | capture wall time in seconds: `build_s`, and per program `reference_and_quantize_s`, `convert_s`, `write_s` |
 
 When importing a contiguous FP32 mean along the innermost axis under the
@@ -100,7 +101,7 @@ Each `programs[]` entry:
 | `original_aten_sites`, `deployed_aten_sites` | Calls in the original and deployed exports, including each overload and its observed operand signature |
 | `framework_aten_bindings` | Optional map from deployed call to original call IDs, recorded by carrying the source labels through TorchAO and integerization. A deployed call can combine several source calls. Generated calls without a carried origin have no entry. |
 | `census` | `ops`, `integer_contractions`, `float_contractions`, `quantize_ops`, `int8_conversions`, `opaque_calls` |
-| `quantization` | int8: `annotated` per family, `refused_by_placement`, `sums_and_means_left_in_float`, `calibration_samples`, `attention_spelled`, `static_heads` (`rewritten` sites, their `integer_contractions`, per-site `planes` and `verification`), `epilogue` (`by_exit`, `kept`), `float_island`, `bias_grid`, `integerized` (quantized contraction nodes rewritten), `integer_contractions` (all integer contractions emitted: one per batch slice of a batched product), `integer_reference.status`, `agreement` with `reference_fp32` (`cosine`, `max_abs`, `rel_rmse`), `int8_conversions` (count), `int8_conversion_refinement` (per conversion `k`: 1, or `128**j` for the j-th finer attention plane of an operand, whose grid is that much finer than its first plane's) |
+| `quantization` | int8: `annotated` per family, `refused_by_placement`, `sums_and_means_left_in_float`, `calibration_samples`, `attention_spelled`, `static_heads` (`rewritten` sites, their `integer_contractions`, per-site `planes` and `verification`), `epilogue` (`by_exit`, `kept`), `float_island`, `bias_grid`, `integerized` (quantized contraction nodes rewritten), `integer_contractions` (all integer contractions emitted: one per batch slice of a batched product), `integer_reference.status`, `agreement` with `reference_fp32` (`cosine`, `max_abs`, `rel_rmse`), `int8_conversions` (count), `int8_conversion_refinement` (per conversion `k`: 1, or `128**j` for the j-th finer attention plane of an operand, whose grid is that much finer than its first plane's). policy: `sites`, one per matrix product (`site`, `layer`, `operator`, `choice`, and the `formats` of `a`, `b` and `c`), `agreement`, `int8_conversions`, `int8_conversion_refinement` |
 
 Each `bindings[]` entry says that a result of one program is passed as an input of
 another when the programs run in sequence:
@@ -108,8 +109,16 @@ another when the programs run in sequence:
 result index and `input` a user-input position. A bound input holds the producer's
 floating-point result (its `reference_fp32.npz` when the producer is quantized, else its
 `outputs.npz`): each stage is captured and checked on the model's own state at that
-point. A binding of a program to itself (recurrent state) is recorded only; the
-program's example input is the initial value.
+point.
+
+An optional `feedback_bindings[]` uses the same fields. Its producer and consumer
+are the same program. During the first invocation a runtime uses the earlier
+producer's live output, or the program's example input when no earlier producer is
+bound. Each later invocation uses the result from the previous invocation. A
+self-binding in `bindings[]` still expresses feedback for older workloads. An
+input can have one initial producer and one feedback producer. Both edges
+require identical producer and consumer dtype and shape. The capture stores its
+usual per-program examples and reference outputs.
 
 ## Rules
 
@@ -158,6 +167,16 @@ export, because the integer golden is computed in PyTorch.
 Floating-point precision follows the source program: an operation PyTorch computes in
 float64 (for example a sinusoidal embedding) stays float64.
 
+Source programs can call `m2m.ordered_matmul(lhs, rhs)` to specify the exact
+evaluation of an FP32 contraction over matrix batches. Batch dimensions must
+match, and capture requires static shapes. Each output starts at positive zero
+and iterates over K in ascending order using one round-to-nearest-even FP32
+fused multiply-add per term. The PyTorch operator supplies a CPU reference.
+The MLIR uses a loop-carried `scf.for` accumulator and `math.fma`.
+Ordinary PyTorch matmul and attention retain their existing implementations.
+Use `from m2m import ordered_matmul` to register the operator before loading a saved
+PyTorch export that uses it.
+
 ### Provenance attributes
 
 | Attribute | Meaning |
@@ -194,4 +213,18 @@ Provider rules receive available source IDs in `_original_sites`. Site records i
 `m2m coverage [BUNDLE ...]` writes the installed ATen registry, capture digests and observed call sites as JSON. With the `coverage` extra installed, `m2m probe-aten mm addmm bmm --limit 2 --out SAMPLES` exports upstream PyTorch OpInfo examples and records failed and opaque conversions alongside successes.
 ## Reduced-precision operands
 
-FP8 E4M3FN, FP8 E5M2, and BF16 tensors keep their dtype and byte pattern in safetensors. `m2m.ir.float_storage.encode` and `decode` can also carry FP4 E2M1, FP6 E2M3 or E3M2, FP8, and E8M0 scale codes as one `i8` per logical element. The importer emits the exact scalar float type inside `linalg.generic`. Packing pairs into nibbles, fitting LUTs, and computing block scales are policies for the selected target. Its frontend supplies those policies before export.
+FP8 E4M3FN, FP8 E5M2, and BF16 tensors keep their dtype and byte pattern in safetensors. `m2m.ir.float_storage.encode` and `decode` can also carry FP4 E2M1, FP6 E2M3 or E3M2, FP8, and E8M0 scale codes as one `i8` per logical element. The importer emits the exact scalar float type inside `linalg.generic`. Packing pairs into nibbles and fitting LUTs are policies for the selected target. Its frontend supplies those policies before export.
+
+A matrix product of encoded operands is one `linalg.generic` whose operand types name the formats. With block scales it has the loops `(m, n, block, k)` and four inputs: the elements of A and B, split into blocks along `k`, and one `f8E8M0FNU` scale per block of each:
+
+```mlir
+%c = linalg.generic {
+    indexing_maps = [(m, n, b, k) -> (m, b, k), (m, n, b, k) -> (n, b, k),
+                     (m, n, b, k) -> (m, b), (m, n, b, k) -> (n, b), (m, n, b, k) -> (m, n)],
+    iterator_types = [parallel, parallel, reduction, reduction]}
+  ins(%a, %b, %a_scales, %b_scales :
+      tensor<32x3x32xf4E2M1FN>, tensor<32x3x32xf4E2M1FN>, tensor<32x3xf8E8M0FNU>, tensor<32x3xf8E8M0FNU>)
+  outs(%zero : tensor<32x32xf32>)
+```
+
+The body extends every input to `f32`, multiplies each element by its scale, and adds the product. The sum is rounded once to the result format. Without scales the operation has the usual `(m, n, k)` loops and two inputs. Batched products put the batch loops first. A product whose K is not a multiple of the block is padded with zeros. An operand that is computed at run time is encoded by one reduction for the largest magnitude of each block, one elementwise operation for its scale, and one for its elements (`divf`, clamp to the largest finite value, `truncf`).

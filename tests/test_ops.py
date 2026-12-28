@@ -104,6 +104,7 @@ CASES = [
     ("maximum", torch.maximum, XY),
     ("minimum", torch.minimum, XY),
     ("where", lambda c, a, b: torch.where(c, a, b), (torch.randn(4, 8) > 0, torch.randn(4, 8), torch.randn(4, 8))),
+    ("lerp_transposed", lambda a, b, c: torch.lerp(a.t(), b, c), (torch.randn(8, 4), torch.randn(4, 8), torch.rand(4, 8))),
     ("lt", lambda a, b: a < b, XY),
     ("eq_scalar", lambda a: a == 0, X),
     ("logical_not", lambda a: torch.logical_not(a > 0), X),
@@ -166,6 +167,20 @@ def test_op_lowers_to_standard_dialects(name, fn, inputs):
     assert v.error is None, v.error
     assert v.lowered, f"{name} left opaque calls: {v.opaque_calls}"
     assert v.shape_ok, f"{name} result type {v.mlir_result_type} != eager {v.eager_shape}"
+
+
+def test_permute_counts_negative_axes_from_the_end():
+    """``linalg.transpose`` only takes axes from 0 to rank - 1; ATen also takes negative ones."""
+    import m2m
+    from xdsl.dialects.linalg import TransposeOp
+
+    class Permute(torch.nn.Module):
+        def forward(self, a):
+            return a.permute(0, -1, 1)
+
+    result = m2m.convert(Permute(), (torch.randn(2, 3, 4),))
+    (transpose,) = [op for op in result.module.walk() if isinstance(op, TransposeOp)]
+    assert transpose.permutation.get_values() == (0, 2, 1)
 
 
 @pytest.mark.parametrize("name,fn,inputs", DYNAMIC_CASES, ids=[c[0] for c in DYNAMIC_CASES])

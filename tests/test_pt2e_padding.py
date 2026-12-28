@@ -99,4 +99,4 @@ def test_string_padding_conv_folds_batch_norm_and_integerizes():
     assert receipt["conv2d_integerized"] == 1 and receipt["refusals"] == []
     result = m2m.convert(integer, inputs)
     assert not result.opaque_calls
-    assert 'prov.aten = "aten._int_mm.default"' in result.mlir_text
+    assert 'prov.conv_path = "direct_contraction"' in result.mlir_text

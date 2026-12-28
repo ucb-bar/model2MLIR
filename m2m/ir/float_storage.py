@@ -59,6 +59,31 @@ def _decode_fake(codes, format):
     return torch.empty_like(codes, dtype=torch.float32)
 
 
+def round_ops(value, format):
+    """Scalar ops rounding one f32 to the element type, saturating at its largest finite value."""
+    f32 = builtin.f32
+    limit = max(x for x in _values(format)[:1 << (FORMATS[format]().bitwidth - 1)].tolist() if x < float("inf"))
+    lo = arith.ConstantOp(builtin.FloatAttr(-limit, f32), f32)
+    hi = arith.ConstantOp(builtin.FloatAttr(limit, f32), f32)
+    maximum = arith.MaximumfOp(value, lo.result)
+    minimum = arith.MinimumfOp(maximum.result, hi.result)
+    return [lo, hi, maximum, minimum, arith.TruncFOp(minimum.result, FORMATS[format]())]
+
+
+def stored_bytes(value):
+    """The codes of a tensor of small floats as the int8 bytes that PyTorch stores: (operations, tensor)."""
+    from m2m.ir.decompositions import _elementwise
+
+    def store(args, _):
+        bits = builtin.IntegerType(args[0].type.bitwidth)
+        ops = [arith.BitcastOp(args[0], bits)]
+        if bits != builtin.i8:
+            ops.append(arith.ExtUIOp(ops[0].result, builtin.i8))
+        return ops, ops[-1].results[0]
+
+    return _elementwise([value], builtin.TensorType(builtin.i8, value.type.get_shape()), store, dynamic_extent_source=value)
+
+
 def lower_codes(operands, meta, _name, *, encode):
     """Use scalar truncf/extf and bitcasts in a shape-preserving linalg.generic."""
     from m2m.ir.decompositions import DecompResult, _elementwise
@@ -71,24 +96,23 @@ def lower_codes(operands, meta, _name, *, encode):
     byte = builtin.i8
     f32 = builtin.f32
     bits = builtin.IntegerType(element.bitwidth)
-    if source.type.element_type != (f32 if encode else byte):
+    typed = not encode and source.type.element_type == element
+    if source.type.element_type != (f32 if encode else byte) and not typed:
         raise ValueError("floating code conversion input has the wrong element type")
     result_type = builtin.TensorType(byte if encode else f32, source.type.get_shape())
 
     def narrow(args, _):
-        limit = max(x for x in _values(format)[:1 << (element.bitwidth - 1)].tolist() if x < float("inf"))
-        lo = arith.ConstantOp(builtin.FloatAttr(-limit, f32), f32)
-        hi = arith.ConstantOp(builtin.FloatAttr(limit, f32), f32)
-        maximum = arith.MaximumfOp(args[0], lo.result)
-        minimum = arith.MinimumfOp(maximum.result, hi.result)
-        cast = arith.TruncFOp(minimum.result, element)
-        word = arith.BitcastOp(cast.result, bits)
-        ops = [lo, hi, maximum, minimum, cast, word]
+        ops = round_ops(args[0], format)
+        word = arith.BitcastOp(ops[-1].results[0], bits)
+        ops.append(word)
         if bits != byte:
             ops.append(arith.ExtUIOp(word.result, byte))
         return ops, ops[-1].results[0]
 
     def widen(args, _):
+        if typed:
+            extend = arith.ExtFOp(args[0], f32)
+            return [extend], extend.result
         ops = [] if bits == byte else [arith.TruncIOp(args[0], bits)]
         word = ops[-1].results[0] if ops else args[0]
         cast = arith.BitcastOp(word, element)

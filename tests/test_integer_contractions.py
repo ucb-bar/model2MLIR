@@ -61,6 +61,8 @@ CONVOLUTIONS = {
     "1d": (F.conv1d, (2, 6, 17), (4, 6, 3), dict(stride=2, padding=1, dilation=2)),
     "1d_grouped": (F.conv1d, (2, 6, 17), (9, 2, 5), dict(stride=2, padding=3, groups=3)),
     "1d_unbatched": (F.conv1d, (6, 17), (9, 2, 5), dict(padding=1, groups=3)),
+    "2d": (F.conv2d, (2, 5, 11, 8), (7, 5, 3, 4), dict(stride=(1, 2), padding=(2, 1))),
+    "2d_unbatched_ungrouped": (F.conv2d, (5, 11, 8), (7, 5, 3, 4), dict(stride=(2, 1), padding=(0, 2))),
     "2d_grouped": (F.conv2d, (2, 6, 11, 8), (9, 2, 3, 4), dict(stride=(2, 1), padding=(0, 2), dilation=(1, 2), groups=3)),
     "2d_depthwise": (F.conv2d, (2, 5, 11, 8), (10, 1, 3, 4), dict(stride=(1, 2), padding=(2, 1), groups=5)),
     "2d_pointwise_grouped": (F.conv2d, (1, 6, 5, 7), (8, 3, 1, 1), dict(groups=2)),
@@ -81,7 +83,9 @@ def test_a_convolution_of_any_rank_and_groups_is_exact(name):
     exact = convolve(x.double(), site.weight.double(), None, **options).float() * torch.tensor(X_SCALE)
     exact = exact * site.scales.reshape(-1, *spatial) + site.bias.reshape(-1, *spatial)
     receipt = check(site, x, exact)
-    assert receipt["integer_mm_emitted"] == options.get("groups", 1)
+    whole = name in ("2d", "2d_unbatched_ungrouped")
+    assert receipt["integer_conv_emitted"] == whole
+    assert receipt["integer_mm_emitted"] == (0 if whole else options.get("groups", 1))
 
 
 @pytest.mark.parametrize("name", ["1d_grouped", "2d_grouped", "2d_depthwise", "3d_grouped"])

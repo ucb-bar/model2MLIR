@@ -19,6 +19,8 @@ import math
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from m2m.quantize.integerize import keeps_whole_window
+
 
 @dataclass(frozen=True)
 class IntegerReferenceResult:
@@ -356,6 +358,10 @@ def run_pt2e_integer_reference(
             zp = torch.as_tensor(zero_point)
             return max(int(zp.max()) - low, high - int(zp.min()))
 
+        def code_zeros(self, value: Any, zero_point: Any) -> list[int]:
+            """The zero points of the codes as int8."""
+            return (torch.as_tensor(zero_point).reshape(-1) - (128 if value.dtype == torch.uint8 else 0)).tolist()
+
         def run_node(self, node: Any) -> Any:
             if node.op != "call_function" or node.target not in (*convolutions, linear, *matmuls):
                 return super().run_node(node)
@@ -457,8 +463,7 @@ def run_pt2e_integer_reference(
             reduction = cin_group * math.prod(kernel)
             if reduction * largest_product > (1 << 31) - 1:
                 raise ValueError("integer convolution may overflow its i32 accumulator")
-            # Windows are [N, C, *out, *kernel]. K is ordered (*kernel, channel), as the
-            # integerized graph assembles each patch, so the MAC prefixes below are its own.
+            # Windows are [N, C, *out, *kernel], and K is ordered (*kernel, channel).
             windows = F.pad(image, [extent for extent in reversed(padding) for _ in range(2)])
             for axis in range(rank):
                 span = dilation[axis] * (kernel[axis] - 1) + 1
@@ -481,12 +486,19 @@ def run_pt2e_integer_reference(
             if not batched:
                 out = out.squeeze(0)
             maximum = 0
+            # Prefixes need the *emitted* order. A whole window reduces over (channel, kernel_h, kernel_w);
+            # a gathered one over (*kernel, channel).
+            order = "kh_kw_channel" if rank == 2 else "kernel_channel"
+            if keeps_whole_window(rank, groups, dilation, self.code_zeros(qx, zx), self.code_zeros(qw, zw)):
+                order = "channel_kh_kw"
+                cols, weights = (value.unflatten(-1, (-1, cin_group)).transpose(-1, -2).flatten(-2)
+                                 for value in (cols, weights))
             for batch_index in range(batch):
                 for group_index in range(groups):
                     maximum = max(maximum, _max_partial_sum(cols[batch_index, group_index], weights[group_index]))
             self.record(node, "conv2d", xq, wq, maximum,
                         reduction_k=reduction,
-                        reduction_order="kh_kw_channel" if rank == 2 else "kernel_channel", bias=bias,
+                        reduction_order=order, bias=bias,
                         geometry={"stride": list(stride), "padding": list(padding),
                                   "dilation": list(dilation), "groups": groups})
             self.conv2d_count += 1

@@ -11,8 +11,8 @@ readme = "README.md"
 license = { file = "LICENSE" }
 dependencies = [
     "torch>=2.10,<2.11",
-    # xDSL 0.75.0 (2026-11-06): newest release at least a month old at the 2026-12 bump.
-    "xdsl>=0.75,<0.76",
+    # xDSL 0.80.0 (2026-12-18): the first release whose parser is safe to use from several threads at once.
+    "xdsl>=0.80,<0.81",
     "numpy>=1.26",
     "safetensors>=0.4",
 ]
