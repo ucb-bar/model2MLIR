@@ -1136,6 +1136,13 @@ class FXImporter:
         for owner, bindings in result_bindings.items():
             owner.attributes["prov.source_results"] = ArrayAttr(bindings)
 
+        # A lowering that was tried and given up still uses the values it read, which xDSL refuses.
+        for op in module.walk():
+            values = [*op.results, *(arg for region in op.regions for block in region.blocks for arg in block.args)]
+            for user in {use.operation for value in values for use in value.uses}:
+                if (root := user.get_toplevel_object()) is not module:
+                    root.drop_all_references()
+
         try:
             module.verify()
         except Exception as e:
