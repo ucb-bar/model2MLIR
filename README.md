@@ -104,7 +104,7 @@ capture("tiny_llama", format="int8", out="out/tiny_llama/int8")
 | `m2m/api.py` | `convert` |
 | `m2m/workload.py`, `m2m/capture.py`, `m2m/bundle.py` | workloads, capture driver, bundle writer and validator |
 | `m2m/inspect.py`, `m2m/cli.py` | inspection and the `m2m` command |
-| `workloads/` | `resnet50_v1_5`, `tiny_llama`, `smolvla` |
+| `workloads/` | `resnet50_v1_5`, `resnet18`, `tiny_llama`, `smolvla` |
 
 ## Tests
 

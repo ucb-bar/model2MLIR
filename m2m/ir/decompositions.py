@@ -522,18 +522,30 @@ def decompose_linear(
     """Decompose aten.linear.default(input, weight, bias?) -> matmul + bias add.
 
     linear(x, w, b) = x @ w^T + b
-    - x: [M, K], w: [N, K] (note: weight is transposed), b: [N]
-    - output: [M, N]
+    - x: [..., K], w: [N, K] (note: weight is transposed), b: [N]
+    - output: [..., N]
     """
     ops: list[Operation] = []
     region_ids: list[str] = []
 
-    x = operands[0]  # input: [M, K]
+    x = operands[0]  # input: [..., K]
     w = operands[1]  # weight: [N, K]
 
     # Get result type from metadata (preserve operand dtype, e.g. bf16)
     val: Any = meta["val"]
     result_type = TensorType(_t_elem(x), _static_shape(val.shape))
+
+    # linalg.matmul is rank 2. Any other input rank becomes [M, K] rows, M being the product of the leading
+    # dimensions (1 for a vector), and the product is reshaped back before the bias is added.
+    x_shape, mm_type = _shape_of(x) or [], result_type
+    if len(x_shape) != 2:
+        from math import prod
+
+        if any(d < 0 for d in (*x_shape, *result_type.get_shape())):
+            raise TypeError("linear over leading dimensions needs static shapes")
+        mm_type = TensorType(result_type.element_type, [prod(x_shape[:-1]), result_type.get_shape()[-1]])
+        row_ops, x = _emit_reshape(x, [prod(x_shape[:-1]), x_shape[-1]], _t_elem(x))
+        ops.extend(row_ops)
 
     # Step 1: Transpose weight [N, K] -> [K, N]
     w_type = w.type
@@ -556,13 +568,13 @@ def decompose_linear(
     ops.append(transpose)
 
     # Step 2: Matmul: x [M, K] @ w^T [K, N] -> [M, N]
-    mm_empty = _make_empty(result_type)
+    mm_empty = _make_empty(mm_type)
     ops.append(mm_empty)
 
     matmul = MatmulOp(
         inputs=[x, transpose.results[0]],
         outputs=[mm_empty.results[0]],
-        res=[result_type],
+        res=[mm_type],
     )
     rid = _next_region_id("matmul")
     _attach_region_id(matmul, rid)
@@ -570,6 +582,9 @@ def decompose_linear(
     ops.append(matmul)
 
     result = matmul.results[0]
+    if mm_type is not result_type:
+        restore_ops, result = _emit_reshape(result, list(result_type.get_shape()), result_type.element_type)
+        ops.extend(restore_ops)
 
     # Step 3: Bias addition. linear(x, w, b) = matmul + b, with b ([N]) broadcast over the
     # leading dims of the result ([..., N]). Emit a linalg.generic add whose bias input uses a
@@ -8434,6 +8449,7 @@ DECOMPOSITION_TABLE: dict[str, DecompFn] = {
     "aten._to_copy.default": decompose_to_copy,
     "aten.to.dtype": decompose_to_copy,           # dtype cast (quantization dequant path)
     "aten.to.dtype_layout": decompose_to_copy,
+    "aten.type_as.default": decompose_to_copy,     # cast to the dtype of the reference operand
     # in-place arithmetic variants (functionalized) -- same lowering as out-of-place
     "aten.add_.Tensor": decompose_add_tensor,
     "aten.mul_.Tensor": decompose_mul_tensor,

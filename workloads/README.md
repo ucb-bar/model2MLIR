@@ -8,6 +8,7 @@ captured program is a parameter (overridable with `--set key=value`) or the
 | Workload | Programs | Weights | Input | Calibration |
 | --- | --- | --- | --- | --- |
 | `resnet50_v1_5` | `forward` | torchvision `IMAGENET1K_V2` | seeded synthetic image | `calibration` (`images` `[N,1,3,224,224]` .npz), else seeded random |
+| `resnet18` | `forward` | torchvision `IMAGENET1K_V1` | as `resnet50_v1_5`, edge `image_size` | as `resnet50_v1_5`, the centre of each image |
 | `tiny_llama` | `prefill`, `decode` (fixed-capacity KV-cache session) | `TinyLlama/TinyLlama-1.1B-Chat-v1.0`, 22 layers | seeded token stream (32 prefill + 1 decode token) | `calibration_tokens` (`input_ids` `[segments, tokens]` .npz), else a seeded random corpus |
 | `smolvla` | `prefix_encode`, `flow_denoise`, `action_decode` | `lerobot/smolvla_base`, held in f32 | `observation` .npz, else seeded random | the example inputs |
 

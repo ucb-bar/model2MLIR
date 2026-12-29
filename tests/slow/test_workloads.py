@@ -24,14 +24,15 @@ from m2m.inspect import inspect_bundle
 pytestmark = pytest.mark.slow
 
 RECIPES = Path(__file__).parent.parent / "fixtures" / "recipes"
-REQUIRES = {"resnet50_v1_5": "torchvision", "tiny_llama": "transformers", "smolvla": "lerobot"}
+REQUIRES = {"resnet50_v1_5": "torchvision", "resnet18": "torchvision", "tiny_llama": "transformers", "smolvla": "lerobot"}
 SMALL = {
     "resnet50_v1_5": ["weights=random", "calibration_samples=4"],
+    "resnet18": ["weights=random", "calibration_samples=4", "image_size=96"],
     "tiny_llama": ["weights=random", "num_hidden_layers=2", "calibration_segments=4",
                    "conditioning.statistics_segments=2"],
     "smolvla": ["weights=random", "vlm_layers=2", "expert_layers=2", "vision_layers=2"],
 }
-PROTOCOL = {"resnet50_v1_5": "merlin_resnet50.json", "tiny_llama": "merlin_tiny_llama.json",
+PROTOCOL = {"resnet50_v1_5": "merlin_resnet50.json", "resnet18": "merlin_resnet50.json", "tiny_llama": "merlin_tiny_llama.json",
             "smolvla": "merlin_smolvla.json"}
 CASES = [(w, r) for w in sorted(REQUIRES) for r in ("fp32", "default", "protocol")]
 
@@ -63,7 +64,7 @@ def test_release_workload_captures_cleanly(workload, recipe, tmp_path):
         if recipe == "protocol":
             assert record["epilogue"]["rewritten"] == record["annotated"]["contraction"] and not record["epilogue"]["kept"]
             heads = record["static_heads"]
-            assert (heads["rewritten"] > 0) == (workload != "resnet50_v1_5")
+            assert (heads["rewritten"] > 0) == (not workload.startswith("resnet"))
             assert record["integer_contractions"] == record["integerized"] + heads["integer_contractions"]
 
 
