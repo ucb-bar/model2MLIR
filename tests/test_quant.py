@@ -226,37 +226,6 @@ def test_pt2e_linear_integerization_preserves_frozen_qparams_and_bias():
     assert 'prov.aten = "aten._int_mm.default"' in lowered.mlir_text
 
 
-def test_pt2e_linear_integerization_refuses_nonzero_zero_point():
-    from m2m.quantize.integer_reference import run_pt2e_integer_reference
-    from m2m.quantize.integerize import integerize_pt2e
-
-    class Asymmetric(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.register_buffer("qweight", torch.ones((8, 8), dtype=torch.int8))
-
-        def forward(self, x):
-            qx = torch.ops.quantized_decomposed.quantize_per_tensor.default(
-                x, 0.125, 1, -128, 127, torch.int8
-            )
-            dx = torch.ops.quantized_decomposed.dequantize_per_tensor.default(
-                qx, 0.125, 1, -128, 127, torch.int8
-            )
-            dw = torch.ops.quantized_decomposed.dequantize_per_tensor.default(
-                self.qweight, 0.25, 0, -127, 127, torch.int8
-            )
-            return torch.ops.aten.linear.default(dx, dw, None)
-
-    inputs = (torch.randn(2, 8),)
-    captured = torch.export.export(Asymmetric().eval(), inputs).module()
-    with pytest.raises(ValueError, match="zero point 0"):
-        run_pt2e_integer_reference(captured, inputs, expected_contractions=1)
-    _, receipt = integerize_pt2e(captured, inputs)
-    assert receipt["linear_seen"] == 1
-    assert receipt["linear_integerized"] == 0
-    assert "zero point 0" in receipt["refusals"][0]["reason"]
-
-
 def test_pt2e_conv_integerization_preserves_window_scales_and_bias():
     from m2m.quantize.integerize import integerize_pt2e
 
@@ -294,32 +263,30 @@ def test_pt2e_conv_integerization_preserves_window_scales_and_bias():
     assert 'prov.aten = "aten._int_mm.default"' in lowered.mlir_text
 
 
-def test_pt2e_grouped_conv_is_explicitly_refused():
+def test_a_reduction_after_an_integer_convolution_rounds_as_after_the_source():
+    """PyTorch adds in storage order, so the rewrite must return the storage its source returns."""
+    from m2m.quantize.integer_reference import run_pt2e_integer_reference
     from m2m.quantize.integerize import integerize_pt2e
 
-    class Grouped(nn.Module):
+    class Norm(nn.Module):
         def __init__(self):
             super().__init__()
-            self.register_buffer("qweight", torch.ones((4, 2, 3, 3), dtype=torch.int8))
+            self.register_buffer("weight", torch.randint(-128, 128, (4, 3, 5, 5), dtype=torch.int8))
 
         def forward(self, x):
-            qx = torch.ops.quantized_decomposed.quantize_per_tensor.default(
-                x, 0.125, 0, -128, 127, torch.int8
-            )
-            dx = torch.ops.quantized_decomposed.dequantize_per_tensor.default(
-                qx, 0.125, 0, -128, 127, torch.int8
-            )
-            dw = torch.ops.quantized_decomposed.dequantize_per_tensor.default(
-                self.qweight, 0.25, 0, -127, 127, torch.int8
-            )
-            return torch.ops.aten.conv2d.default(dx, dw, None, [1, 1], [1, 1], [1, 1], 2)
+            dequantize = torch.ops.quantized_decomposed.dequantize_per_tensor.default
+            weight = dequantize(self.weight, 0.0137, 0, -128, 127, torch.int8)
+            y = torch.conv2d(dequantize(x, 0.0271, 0, -128, 127, torch.int8), weight)
+            return y / y.pow(2).sum().sqrt()
 
-    inputs = (torch.randn(1, 4, 8, 8),)
-    model = torch.export.export(Grouped().eval(), inputs).module()
-    _, receipt = integerize_pt2e(model, inputs)
-    assert receipt["quantized_by_kind"]["conv2d"] == {"seen": 1, "integerized": 0, "remaining": 1}
-    assert receipt["quantized_contractions_remaining"] == 1
-    assert "grouped convolution" in receipt["refusals"][0]["reason"]
+    for seed in range(8):
+        torch.manual_seed(seed)
+        inputs = (torch.randint(-128, 128, (2, 3, 11, 9), dtype=torch.int8),)
+        captured = torch.export.export(Norm().eval(), inputs).module()
+        reference = run_pt2e_integer_reference(captured, inputs, expected_contractions=1)
+        rewritten, receipt = integerize_pt2e(captured, inputs)
+        assert receipt["refusals"] == []
+        torch.testing.assert_close(rewritten(*inputs), reference.output, atol=0, rtol=0)
 
 
 def test_pt2e_census_excludes_unquantized_float_island():

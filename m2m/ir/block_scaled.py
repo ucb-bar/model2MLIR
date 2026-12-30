@@ -157,13 +157,13 @@ def _typed(value, element):
 
 def _split(value, axis, block):
     """Pad ``axis`` with zeros to whole blocks and expand it into (blocks, block)."""
-    from m2m.ir.decompositions import _zero_pad_ops
+    from m2m.ir.decompositions import _pad_ops
 
     shape = list(value.type.get_shape())
     axis %= len(shape)
     element = value.type.element_type
     pads = [(0, -size % block if i == axis else 0) for i, size in enumerate(shape)]
-    ops, value, shape = _zero_pad_ops(value, element, shape, pads)
+    ops, value, shape = _pad_ops(value, element, shape, pads)
     expanded = [*shape[:axis], shape[axis] // block, block, *shape[axis + 1:]]
     groups = [[i + (i > axis)] if i != axis else [i, i + 1] for i in range(len(shape))]
     expand = tensor.ExpandShapeOp(value, [], _groups(groups), expanded, builtin.TensorType(element, expanded))

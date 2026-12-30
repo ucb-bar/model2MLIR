@@ -335,12 +335,12 @@ def test_exported_half_matmul_keeps_wide_reduction(dtype, form):
     "dtype,batch,types,extensions",
     [
         (torch.int8, 2, ["i8", "i8"], ["arith.extsi", "arith.extsi"]),
-        (torch.int8, 1, ["i32", "i8"], ["arith.extsi"]),
+        (torch.int8, 1, ["i8", "i8"], ["arith.extsi", "arith.extsi"]),
         (torch.int32, 2, ["i32", "i32"], []),
         (torch.uint8, 2, ["i8", "i8"], ["arith.extui", "arith.extui"]),
     ],
 )
-def test_batched_matmul_recovers_only_identity_extensions(tmp_path, dtype, batch, types, extensions):
+def test_batched_matmul_recovers_exact_extensions(tmp_path, dtype, batch, types, extensions):
     from m2m import convert
 
     class Widened(torch.nn.Module):

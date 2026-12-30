@@ -1,7 +1,6 @@
 """ATen registry and observed call signatures for the selected torch installation."""
 
 from collections import Counter
-from importlib.metadata import version as package_version
 
 import torch
 
@@ -160,12 +159,9 @@ def report(bundles):
                 "programs": [p["name"] for p in manifest["programs"]],
             }
         )
-        version = manifest["environment"]["packages"]["torch"]
-        if (
-            version != package_version("torch")
-            or manifest["environment"].get("torch_build", torch.__version__)
-            != torch.__version__
-        ):
+        version = manifest["environment"].get("torch_build", manifest["environment"]["packages"]["torch"])
+        # The operator registry belongs to the release. CPU and CUDA builds of it differ after the "+".
+        if version.partition("+")[0] != str(torch.__version__).partition("+")[0]:
             raise ValueError(
                 f"bundle torch {version} differs from registry {torch.__version__}"
             )

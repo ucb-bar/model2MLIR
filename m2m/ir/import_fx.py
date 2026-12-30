@@ -55,6 +55,7 @@ from xdsl.dialects.builtin import (
     TensorType,
 )
 from xdsl.dialects.func import CallOp, FuncOp, ReturnOp
+from xdsl.dialects.linalg import YieldOp
 
 
 def FlatSymbolRefAttr_ref(name: str) -> FlatSymbolRefAttr:
@@ -65,10 +66,13 @@ def FlatSymbolRefAttr_ref(name: str) -> FlatSymbolRefAttr:
 from xdsl.ir import Attribute, Block, BlockArgument, Operation, Region, SSAValue
 from xdsl.printer import Printer
 
+from m2m.ir import unsigned
+from m2m.ir.cpu_random import CpuRandom
 from m2m.ir.decompositions import (
     DECOMPOSITION_TABLE,
     DecompFn,
     reset_region_counters,
+    without_empty_slices,
 )
 from m2m.ir.float_storage import FORMATS, stored_bytes
 
@@ -102,7 +106,7 @@ _reg("select", "where")
 _reg("minmax", "maximum", "minimum", "minmax")
 _reg("logical", "logical_and", "logical_not")
 _reg("bitwise", "bitwise_and", "bitwise_xor", "bitwise_not", "bitwise_right_shift")
-_reg("reduce", "reduce", "reduce_sum", "reduce_mean", "sum", "mean", "any", "bool_reduce")
+_reg("reduce", "reduce", "reduce_sum", "reduce_mean", "reduce_prod", "sum", "mean", "any", "bool_reduce")
 _reg("arg_reduce", "aten_min_dim", "aten_max_dim", "aten_argmin", "aten_argmax")
 _reg("contraction", "matmul", "batch_matmul", "int_matmul", "ordered_matmul", "addmm", "linear",
      "conv2d", "convolution", "convolution_im2col_matmul",
@@ -113,12 +117,14 @@ _reg("resize", "resize")
 _reg("attention", "sdpa")
 _reg("layout", "view", "reshape", "unsqueeze", "squeeze", "flatten", "permute",
      "transpose", "expand", "slice", "select", "slice_scatter", "split", "repeat",
-     "pad")
+     "pad", "flip", "diagonal", "unfold", "as_strided")
+_reg("pool", "max_pool", "max_pool2d", "avg_pool", "col2im")
 _reg("concat", "cat", "concat")
 _reg("gather_scatter", "gather", "embedding", "embedding_lookup", "index_gather",
-     "mask_gather", "index_put", "mask_scatter")
+     "mask_gather", "index_put", "mask_scatter", "scatter", "nonzero")
 _reg("scan", "cumsum")
 _reg("search", "bucketize")
+_reg("random", "rand", "randn", "randperm", "native_dropout")
 _reg("quantize", "quantize_per_tensor", "quantize_per_channel", "quantize_per_group",
      "dequantize_per_tensor", "dequantize_per_channel", "dequantize_per_group",
      "choose_qparams_per_tensor", "choose_qparams_per_channel", "dequantize", "quant_param")
@@ -373,6 +379,7 @@ class FXImporter:
     explicit_blackboxes: set[str] = field(default_factory=set)
     dynamic_decompositions: dict[str, DecompFn] = field(default_factory=dict)
     func_name: str = "forward"
+    loop_body: bool = False
     values: dict[str, SSAValue] = field(default_factory=dict, init=False, repr=False)
     operations: dict[Operation, str] = field(default_factory=dict, init=False, repr=False)
 
@@ -433,7 +440,7 @@ class FXImporter:
                 return False
             carried_types = [v.type for v in carried_ssa]
 
-            sub = FXImporter(allow_opaque_fallback=self.allow_opaque_fallback)
+            sub = FXImporter(allow_opaque_fallback=self.allow_opaque_fallback, loop_body=True)
             fake_ep = SimpleNamespace(graph=body_gm.graph, graph_module=body_gm,
                                       graph_signature=getattr(body_gm, "graph_signature", None))
             sub_mod = sub.import_graph(fake_ep)
@@ -521,6 +528,7 @@ class FXImporter:
         """Convert an ExportedProgram's FX graph to an xDSL module."""
         reset_region_counters()
         self._pending_extern_funcs = []
+        random = None if self.loop_body else CpuRandom()  # A loop would repeat the draws of its first iteration.
         graph = exported_program.graph
         nodes = list(graph.nodes)
         self.operations = {}
@@ -772,28 +780,6 @@ class FXImporter:
                           and (dtype is None or known_type.element_type == _torch_dtype_to_xdsl(dtype)))
                 if proven:
                     continue
-            if target_str == "aten.max_pool2d_with_indices.default":
-                # This decomposition emits only the value tensor. Torch export
-                # represents even value-only pooling as a tuple op followed by
-                # getitem(_, 0); its indices result may be omitted ONLY when
-                # that result is dead. A live getitem(_, 1), or a direct tuple
-                # consumer, must not silently become a value-only function.
-                for user in node.users:
-                    pool_getitem = (
-                        user.op == "call_function"
-                        and user.target is operator.getitem
-                        and len(user.args) == 2
-                        and not user.kwargs
-                        and user.args[0] is node
-                    )
-                    if pool_getitem and (user.args[1] == 0 or (user.args[1] == 1 and not user.users)):
-                        continue
-                    self.diagnostics.append(ImportDiagnostic(
-                        fx_node=node.name,
-                        level="error",
-                        message="live max_pool2d indices are unsupported by the value-only decomposition",
-                    ))
-                    break
             # P21: lower a torch.while_loop HOP to scf.for (loop-preserving capture). Additive — only
             # fires for while_loop nodes; on any failure falls through (no loop emitted) without affecting
             # the existing per-node path below.
@@ -842,11 +828,8 @@ class FXImporter:
             # producer was decomposed to a single-tensor representative
             # (the primary output, index 0), so:
             # - ``getitem(_, 0)`` → resolve to the producer's tensor.
-            # - ``getitem(_, k)`` for ``k > 0`` → drop the node entirely
-            #   (auxiliary outputs that user code typically doesn't
-            #   reference; if anything DOES reference them, it'll fail
-            #   loudly downstream — preferable to emitting an opaque
-            #   ``<built-in function getitem>`` op no provider can match).
+            # - ``getitem(_, k)`` for ``k > 0`` → drop the node, or refuse the
+            #   program if anything reads it. An opaque producer is refused as such.
             # Acceptance per REQ-020: ``<built-in function getitem>``
             # never appears in payload.mlir.
             # Multi-output ops (split/unbind): getitem(node, i) -> the i-th real output.
@@ -881,9 +864,9 @@ class FXImporter:
                         )
                     )
                 else:
-                    # Drop the auxiliary getitem; no IR emission, no
-                    # value_map entry. Consumers that reference this
-                    # node will surface as missing operands downstream.
+                    if node.users and not isinstance(value_map[node.args[0].name].owner, CallOp):
+                        raise ValueError(f"result {idx} of {node.args[0].target} is read, "
+                                         "but only its first result is lowered")
                     self.diagnostics.append(
                         ImportDiagnostic(
                             fx_node=node.name,
@@ -898,14 +881,9 @@ class FXImporter:
 
             # Resolve operands. Flatten list/tuple args (e.g. cat/stack take a tensor
             # list as their first arg) so the decomposition sees all tensor operands.
-            operands: list[SSAValue] = []
-            for arg in node.args:
-                if hasattr(arg, "name") and arg.name in value_map:
-                    operands.append(value_map[arg.name])
-                elif isinstance(arg, (list, tuple)):
-                    for sub in arg:
-                        if hasattr(sub, "name") and sub.name in value_map:
-                            operands.append(value_map[sub.name])
+            sources = [arg for args in node.args for arg in (args if isinstance(args, (list, tuple)) else (args,))
+                       if hasattr(arg, "name") and arg.name in value_map]
+            operands: list[SSAValue] = [value_map[arg.name] for arg in sources]
 
             # Try decomposition table first
             external_rule = target_str in self.dynamic_decompositions
@@ -959,9 +937,12 @@ class FXImporter:
                             value = value_map[argument.name]
                             operands.append(value)
                             meta["_fx_ssa_args"][index] = value
+                meta["_fx_result_reads"] = [user for user in node.users if user.target is operator.getitem]
+                meta["_random"] = random
                 meta["_aten_target"] = target_str  # provenance: source aten op
                 try:
-                    result = decomp_fn(operands, meta, node.name)
+                    result = (decomp_fn(operands, meta, node.name) if external_rule
+                              else unsigned.decompose(decomp_fn, operands, sources, meta, node.name))
                 except (IndexError, KeyError, TypeError) as decomp_err:
                     if external_rule:
                         raise ValueError(f"Out-of-tree decomposition {target_str} failed at {node.name}") from decomp_err
@@ -983,6 +964,7 @@ class FXImporter:
                             raise ValueError(f"Out-of-tree decomposition {target_str} has a conflicting primary result")
                         if len(actual) == 1 and result.result is None:
                             result.result = actual[0]
+                    without_empty_slices(result)
                     verify_err = None
                     try:
                         for op in result.ops:
@@ -993,6 +975,10 @@ class FXImporter:
                             if isinstance(op, CallOp):
                                 continue
                             op.verify()
+                            for end in op.walk():  # xDSL does not compare these types
+                                if isinstance(end, YieldOp) and [v.type for v in end.operands] != [
+                                        r.type.element_type for r in end.parent_op().results]:
+                                    raise TypeError(f"{end.parent_op().name} yields another type than its result")
                     except Exception as verr:  # noqa: BLE001
                         if external_rule:
                             raise ValueError(f"Out-of-tree decomposition {target_str} emitted invalid IR") from verr
@@ -1149,6 +1135,13 @@ class FXImporter:
             )
         for owner, bindings in result_bindings.items():
             owner.attributes["prov.source_results"] = ArrayAttr(bindings)
+
+        # A lowering that was tried and given up still uses the values it read, which xDSL refuses.
+        for op in module.walk():
+            values = [*op.results, *(arg for region in op.regions for block in region.blocks for arg in block.args)]
+            for user in {use.operation for value in values for use in value.uses}:
+                if (root := user.get_toplevel_object()) is not module:
+                    root.drop_all_references()
 
         try:
             module.verify()

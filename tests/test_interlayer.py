@@ -135,10 +135,30 @@ def test_sums_and_pools_match_the_float_form_and_import_without_opaque_calls(mon
     assert not conversion.opaque_calls and "arith.maxsi" in conversion.mlir_text
 
 
-def test_a_padded_window_reads_a_rectified_sum_only_when_its_zero_is_stored_as_zero():
+@pytest.mark.parametrize("convolution,image", [(nn.Conv1d, (16,)), (nn.Conv2d, (9, 8)), (nn.Conv3d, (5, 6, 7))])
+def test_a_padded_window_over_a_shifted_sum_pads_with_its_zero(convolution, image):
+    from m2m.capture import quantize_program
+    from m2m.workload import Program
+
+    class Padded(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a, self.b, self.relu = convolution(3, 16, 1), convolution(3, 16, 1), nn.ReLU()
+            self.c = convolution(16, 16, 3, padding=2)
+
+        def forward(self, x):
+            return self.c(self.relu(self.a(x) + self.b(x)))
+
+    torch.manual_seed(0)
+    model, inputs = Padded().eval(), (torch.randn(1, 3, *image),)
+    _, record, golden, _ = quantize_program(
+        Program("forward", model, inputs, calibration=lambda: iter([inputs])), load_recipe(recipe()))
+    assert record["interlayer"]["sums"] == 1
+    assert np.abs(golden[0] - model(*inputs).detach().numpy()).max() < 0.2
+
+
+def test_a_padded_window_reads_a_rectified_sum_whose_zero_is_stored_as_zero():
     raw = recipe()
-    with pytest.raises(ValueError, match="zero point 0"):  # a border of zeros would read as the value of code 0
-        program(raw, block=Basic)
     raw["interlayer"]["rectified_zero"] = 0
     integer, record, golden, _, inputs = program(raw, block=Basic)
     del record["interlayer"]["shared_steps"]

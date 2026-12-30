@@ -93,7 +93,9 @@ class Epilogue:
         aten = torch.ops.aten
         self.block = check(block)
         self.activation = activation_spec
-        self.contractions = (aten.conv2d.default, aten.linear.default)
+        #: Each contraction's spatial dimensions, which follow the output channels.
+        self.contractions = {aten.linear.default: 0, aten.conv1d.default: 1, aten.conv2d.default: 2,
+                             aten.conv3d.default: 3}
         self.relus = (aten.relu.default, aten.relu_.default)
         self.pools = (aten.max_pool2d.default,)
         self.views = (aten.flatten.using_ints, aten.view.default, aten.reshape.default, aten._unsafe_view.default,
@@ -240,7 +242,7 @@ class Epilogue:
         shift = x_dq.args[2]
         if shift != 0 and self.interlayer is None:
             raise EpilogueError("the activation has a zero point the path does not apply")
-        if shift != 0 and node.target == torch.ops.aten.conv2d.default:
+        if shift != 0 and self.contractions[node.target]:
             padding = node.args[4] if len(node.args) > 4 else node.kwargs.get("padding", 0)
             if any(padding) if isinstance(padding, (list, tuple)) else padding:
                 raise EpilogueError("a padded window reads zeros a shifted activation does not store as zero")
@@ -252,7 +254,8 @@ class Epilogue:
             raise EpilogueError("the weight has a zero point the path does not apply")
         if w_dq.target == dq_c and w_dq.args[3] != 0:
             raise EpilogueError("the weight's quantization axis is not the output-channel axis")
-        channels = int(node.meta["val"].shape[1 if node.target == torch.ops.aten.conv2d.default else -1])
+        result, spatial = node.meta["val"], self.contractions[node.target]
+        channels = int(result.shape[-1 - spatial])
         s_w = s_w.to(torch.float64).reshape(-1).expand(channels) if s_w.numel() == 1 else s_w.to(torch.float64)
         if s_w.numel() != channels:
             raise EpilogueError("the weight scale does not run along the output channels")
@@ -316,8 +319,8 @@ class Epilogue:
                     raise EpilogueError(f"the device multiplier differs within a group of {columns} columns")
         if not bool(torch.isfinite(multiplier).all()) or not bool((multiplier > 0).all()):
             raise EpilogueError("the device multiplier is not positive and finite")
-        conv = node.target == torch.ops.aten.conv2d.default
-        shape = [1, channels, 1, 1] if conv else [channels]
+        batch = [1] if spatial and result.dim() == spatial + 2 else []
+        shape = [*batch, channels, *[1] * spatial]
 
         def stamp(created: Any, source: Any = node) -> Any:
             for key in ("nn_module_stack", "source_fn_stack", "stack_trace"):

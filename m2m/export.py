@@ -12,7 +12,8 @@ from typing import Any
 
 import torch
 
-from m2m.ir.export_decomps import export_gap_decompositions, inline_set_grad_hops
+from m2m.ir.export_decomps import enables_autocast, export_gap_decompositions, inline_set_grad_hops
+from m2m.ir.indexing import fill_from_items
 
 _HOP_FIXPOINT_LIMIT = 8
 # Export errors that strict mode raises for valid inference programs (for example
@@ -64,6 +65,7 @@ def _inline_grad_regions(exported: Any) -> None:
 # decomposition rounds differently. ATen's silu_kernel divides once, x / (1 + exp(-x)); the
 # decomposition x * sigmoid(x) rounds the sigmoid and then the product (1 to 3 ulp in FP32).
 _FRAMEWORK_KERNELS = (torch.ops.aten.silu.default, torch.ops.aten.silu_.default)
+_IMPORTER_FOLDS = (torch.ops.aten.col2im.default,)
 
 
 def _integer_vector_product(default):
@@ -82,7 +84,7 @@ def _integer_vector_product(default):
 
 def _decomposition_table(exported: Any) -> dict[Any, Any]:
     table = dict(torch.export.default_decompositions())
-    for kernel in _FRAMEWORK_KERNELS:
+    for kernel in (*_FRAMEWORK_KERNELS, *_IMPORTER_FOLDS):
         table.pop(kernel, None)
     # Keep the strided window visible instead of expanding it into index tensors.
     table.pop(torch.ops.aten.im2col.default, None)
@@ -186,15 +188,31 @@ def _masked_copies_to_select(exported: Any) -> int:
     return rewritten
 
 
+def _draws(exported: Any) -> int:
+    """The calls that take numbers from PyTorch's generator. A dropout outside training takes none."""
+    return sum(torch.Tag.nondeterministic_seeded in getattr(node.target, "tags", ())
+               and not ("dropout" in str(node.target) and node.args[2:3] == (False,))
+               for module in exported.graph_module.modules() if isinstance(module, torch.fx.GraphModule)
+               for node in module.graph.nodes)
+
+
 def prepare_program(model: Any, example_inputs: tuple[Any, ...]) -> Any:
     """Return a decomposed, flat ``ExportedProgram`` ready for the FX importer."""
     exported = model if is_exported_program(model) else export_module(model, example_inputs)
     exported.validate()
-    _inline_grad_regions(exported)
+    # An autocast region casts its operands when it runs. Decomposition runs it and records the casts.
+    if not any(enables_autocast(node) for module in exported.graph_module.modules()
+               if isinstance(module, torch.fx.GraphModule) for node in module.graph.nodes):
+        _inline_grad_regions(exported)
     _drop_submodule_call_signatures(exported)
+    drawn = _draws(exported)
     prepared = exported.run_decompositions(_decomposition_table(exported))
+    if 0 < _draws(prepared) < drawn:
+        raise ValueError("a random draw that nothing reads was removed, so the other draws would differ from PyTorch's")
     _inline_grad_regions(prepared)
     _masked_copies_to_select(prepared)
+    fill_from_items(prepared.graph)
+    prepared.graph_module.recompile()
     return prepared
 
 

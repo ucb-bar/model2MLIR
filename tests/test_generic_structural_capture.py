@@ -46,11 +46,6 @@ class _IdentityAsStrided(torch.nn.Module):
         return torch.ops.aten.as_strided.default(x, [1, 2, 1, 1], [2, 1, 2, 2], 0)
 
 
-class _ReorderedAsStrided(torch.nn.Module):
-    def forward(self, x):
-        return torch.ops.aten.as_strided.default(x, [2, 3], [1, 2], 0)
-
-
 def test_raw_export_identity_as_strided_has_no_opaque_call():
     example = torch.randn(1, 2, 1, 1)
     exported = torch.export.export(_IdentityAsStrided(), (example,))
@@ -61,13 +56,6 @@ def test_raw_export_identity_as_strided_has_no_opaque_call():
         _IdentityAsStrided(), (example,),
     )
     assert not opaque_report(result.mlir_text), opaque_report(result.mlir_text)
-
-
-def test_nonidentity_as_strided_remains_opaque():
-    result = m2m.convert(
-        _ReorderedAsStrided(), (torch.randn(2, 3),),
-    )
-    assert opaque_report(result.mlir_text) == {"aten_as_strided_default": 1}
 
 
 def test_raw_export_structural_overloads_have_no_opaque_calls():

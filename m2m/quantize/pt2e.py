@@ -123,8 +123,13 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
         paths = [entry[0] for entry in stack.values() if isinstance(entry, (tuple, list)) and entry]
         return str(paths[-1]) if paths else None
 
+    def factors(node: Any) -> tuple[Any, ...]:
+        """The operands of a contraction that are multiplied."""
+        return node.args[1:3] if node.target == aten.addmm.default else node.args[:2]
+
     def admitted(node: Any, family: str) -> bool:
-        value = node.args[0].meta.get("val") if node.args and isinstance(node.args[0], torch.fx.Node) else None
+        operand = next(iter(factors(node)), None)
+        value = operand.meta.get("val") if isinstance(operand, torch.fx.Node) else None
         observed = {"operand_dtype": activation_spec["dtype"], "accum_dtype": body["accumulator_dtype"],
                     "rank": len(value.shape) if isinstance(value, torch.Tensor) else None,
                     "layout": "row_major_contiguous" if isinstance(value, torch.Tensor) and value.is_contiguous()
@@ -158,9 +163,10 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
         if family == ACTIVATION_CONTRACTION and int(node.args[0].meta["val"].shape[-1]) <= attention.MIN_REDUCTION:
             return False
         if family == CONTRACTION:
-            if len(node.args) < 2 or not stored_floating_weight(node.args[1]):
+            operands = factors(node)
+            if len(operands) < 2 or not stored_floating_weight(operands[1]):
                 return False
-            value = node.args[0].meta.get("val") if isinstance(node.args[0], torch.fx.Node) else None
+            value = operands[0].meta.get("val") if isinstance(operands[0], torch.fx.Node) else None
             if not isinstance(value, torch.Tensor) or not value.is_floating_point():
                 return False
         path = owner(node)
@@ -175,7 +181,7 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
                 return False
         shape = None
         if family == CONTRACTION:
-            kernel = node.args[1]
+            kernel = factors(node)[1]
             while kernel.op == "call_function":
                 kernel = kernel.args[0]
             value = kernel.meta.get("val")
@@ -232,7 +238,7 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
     def quantized_reader(reader: Any, source: Any) -> bool:
         """Whether ``reader`` quantizes ``source`` on the activation grid at its input."""
         family = family_of(reader) if reader.op == "call_function" else None
-        if family == CONTRACTION and reader.args and reader.args[0] is source:
+        if family == CONTRACTION and factors(reader) and factors(reader)[0] is source:
             return eligible(reader, family)
         return family == ACTIVATION_CONTRACTION and family not in dynamic_families and source in reader.args[:2]
 
@@ -299,10 +305,10 @@ def build_quantizer(recipe: Recipe, layers: Mapping[str, tuple[str, str | None]]
                     continue
                 if node.target not in targets or len(node.args) < 2:
                     continue
-                operand, kernel = node.args[:2]
+                operand, kernel = factors(node)
                 stored = self.weight
-                if weight_spec["granularity"] == "channel" and node.target not in (aten.linear.default,
-                                                                                    aten.conv2d.default):
+                if weight_spec["granularity"] == "channel" and node.target in (
+                        *operators[ACTIVATION_CONTRACTION], aten.addmm.default):
                     # A matmul's stored [..., K, N] operand has its output channels on the LAST axis.
                     stored = quantization_spec(weight_spec, is_weight=True, eps=eps,
                                                channel_axis=kernel.meta["val"].dim() - 1)

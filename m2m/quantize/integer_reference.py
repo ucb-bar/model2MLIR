@@ -1,12 +1,12 @@
 """Independent integer-contraction reference for TorchAO PT2E Q/DQ graphs.
 
-PT2E's portable converted form expresses quantized Conv2d/Linear as dequantize ->
+PT2E's portable converted form expresses a quantized convolution or Linear as dequantize ->
 floating-point contraction.  Integer targets instead accumulate the frozen qvalues in
 i32 and apply the two scales after the reduction.  Those expressions are algebraically
 equivalent over the reals but not bit-identical after a long floating-point network.
 
 This executor keeps every non-contraction operation in Torch and replaces only a
-Conv2d/Linear whose two operands are float32 PT2E dequantize operations. Other
+convolution/Linear whose two operands are float32 PT2E dequantize operations. Other
 dequantize precisions retain their source floating contraction and are not counted
 as integer work. It therefore provides a framework-side integer reference without
 consuming compiler IR, target code, or target output. Unsupported integer layouts
@@ -19,14 +19,17 @@ import math
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from m2m.quantize.integerize import keeps_whole_window
+
 
 @dataclass(frozen=True)
 class IntegerReferenceResult:
     """Reference outputs and in-memory, exact-operand reduction diagnostics.
 
-    ``partial_sum_evidence`` describes the recorded mathematical K order, not a
-    hardware accumulation order or a serialized bundle certificate. The
-    conservative K * 128**2 bound remains the order-independent i32 safety gate.
+    ``partial_sum_evidence`` describes the recorded mathematical K order of the
+    operands minus their zero points, not a hardware accumulation order or a
+    serialized bundle certificate. The conservative bound of K times the largest
+    products of those operands remains the order-independent i32 safety gate.
     """
 
     output: Any
@@ -40,23 +43,23 @@ class IntegerReferenceResult:
         return self.conv2d_count + self.linear_count + self.matmul_count
 
 
-def _pair(value: Any) -> tuple[int, int]:
-    if isinstance(value, int):
-        return value, value
-    values = tuple(int(v) for v in value)
-    if len(values) != 2:
-        raise ValueError(f"expected a 2-D convolution parameter, got {value!r}")
+def _window(value: Any, rank: int) -> tuple[int, ...]:
+    values = (value,) if isinstance(value, int) else tuple(int(v) for v in value)
+    values = values * rank if len(values) == 1 else values
+    if len(values) != rank:
+        raise ValueError(f"expected a {rank}-D convolution parameter, got {value!r}")
     return values
 
 
 def _operand_identity(value: Any) -> dict[str, Any]:
-    """Bind a diagnostic to exact centered, signed-i8 operand bytes and shape."""
+    """Bind a diagnostic to exact centered operand bytes and shape, as i8 if they fit."""
     import torch
 
-    if value.numel() < 1 or bool(((value < -128) | (value > 127)).any()):
-        raise ValueError("partial-sum evidence requires nonempty signed-i8 operands")
-    raw = value.detach().to(device="cpu", dtype=torch.int8).contiguous().numpy().tobytes()
-    return {"dtype": "i8", "shape": [int(dim) for dim in value.shape],
+    if value.numel() < 1:
+        raise ValueError("partial-sum evidence requires nonempty operands")
+    wide = bool(((value < -128) | (value > 127)).any())
+    raw = value.detach().to(device="cpu", dtype=torch.int16 if wide else torch.int8).contiguous().numpy().tobytes()
+    return {"dtype": "i16" if wide else "i8", "shape": [int(dim) for dim in value.shape],
             "sha256": hashlib.sha256(raw).hexdigest()}
 
 
@@ -219,12 +222,19 @@ def run_pt2e_integer_reference(
     import torch.nn.functional as F
     from torch.fx import Interpreter, Node
 
-    conv2d = torch.ops.aten.conv2d.default
+    convolution = torch.ops.aten.convolution.default
+    convolutions = (
+        torch.ops.aten.conv1d.default,
+        torch.ops.aten.conv2d.default,
+        torch.ops.aten.conv3d.default,
+        convolution,
+    )
     linear = torch.ops.aten.linear.default
     matmuls = (
         torch.ops.aten.matmul.default,
         torch.ops.aten.mm.default,
         torch.ops.aten.bmm.default,
+        torch.ops.aten.addmm.default,
     )
     dequant_tensor = torch.ops.quantized_decomposed.dequantize_per_tensor.default
     dequant_channel = torch.ops.quantized_decomposed.dequantize_per_channel.default
@@ -285,19 +295,20 @@ def run_pt2e_integer_reference(
             qvalue, scale, zero_point = (self.value(arg) for arg in node.args[:3])
             axis = node.args[3] if per_channel else None
             qmin, qmax, dtype = node.args[4:7] if per_channel else node.args[3:6]
+            low, high = (0, 255) if dtype == torch.uint8 else (-128, 127)
             if (
                 not isinstance(qvalue, torch.Tensor)
-                or qvalue.dtype != torch.int8
+                or qvalue.dtype != dtype
                 or not isinstance(qmin, int)
                 or not isinstance(qmax, int)
-                or qmin < -128
-                or qmax > 127
+                or qmin < low
+                or qmax > high
                 or qmin >= qmax
-                or dtype != torch.int8
+                or dtype not in (torch.int8, torch.uint8)
             ):
-                raise ValueError("integer reference requires a valid signed-int8 dequantize operand")
+                raise ValueError("integer reference requires a valid int8 or uint8 dequantize operand")
             if bool(((qvalue < qmin) | (qvalue > qmax)).any()):
-                raise ValueError("integer reference qvalues exceed the declared int8 range")
+                raise ValueError("integer reference qvalues exceed the declared range")
             if per_channel:
                 if axis != weight_axis or qvalue.ndim < 1:
                     raise ValueError(f"integer reference requires weight channel axis {weight_axis}")
@@ -320,18 +331,18 @@ def run_pt2e_integer_reference(
                         or zero_point.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64)
                         or zero_point.ndim != 1
                         or zero_point.numel() != qvalue.shape[axis]
-                        or bool((zero_point != 0).any())
+                        or bool(((zero_point < low) | (zero_point > high)).any())
                     ):
-                        raise ValueError("integer reference requires zero weight channel zero points")
+                        raise ValueError("integer reference requires weight channel zero points in the storage range")
                 return qvalue, scale, zero_point, axis
             if (
                 not isinstance(node.args[1], (int, float))
                 or not math.isfinite(float(scale))
                 or float(scale) <= 0
                 or not isinstance(node.args[2], int)
-                or zero_point != 0
+                or not low <= zero_point <= high
             ):
-                raise ValueError("integer reference requires a positive scalar scale and zero point 0")
+                raise ValueError("integer reference requires a positive scalar scale and a zero point in the storage range")
             return qvalue, scale, zero_point, None
 
         def centered(self, value: Any, zero_point: Any, *, channel_axis: int | None) -> Any:
@@ -341,39 +352,56 @@ def run_pt2e_integer_reference(
                 zp = zp.reshape((1,) * channel_axis + (-1,) + (1,) * (q.ndim - channel_axis - 1))
             return q - zp
 
+        def magnitude(self, value: Any, zero_point: Any) -> int:
+            """The largest centered value the storage type can hold."""
+            low, high = (0, 255) if value.dtype == torch.uint8 else (-128, 127)
+            zp = torch.as_tensor(zero_point)
+            return max(int(zp.max()) - low, high - int(zp.min()))
+
+        def code_zeros(self, value: Any, zero_point: Any) -> list[int]:
+            """The zero points of the codes as int8."""
+            return (torch.as_tensor(zero_point).reshape(-1) - (128 if value.dtype == torch.uint8 else 0)).tolist()
+
         def run_node(self, node: Any) -> Any:
-            if node.op != "call_function" or node.target not in (conv2d, linear, *matmuls):
+            if node.op != "call_function" or node.target not in (*convolutions, linear, *matmuls):
                 return super().run_node(node)
             # The integerizer only rewrites contractions whose operands are
             # direct PT2E dequantize nodes.  An attention matmul over the
             # results of integerized linears (often reshaped/transposed) is a
             # floating-point contraction, not another int8 contraction.
-            if len(node.args) < 2 or not all(
+            addmm = node.target == torch.ops.aten.addmm.default
+            operands = node.args[1:3] if addmm else node.args[:2]
+            if len(operands) < 2 or not all(
                 isinstance(operand, Node)
                 and operand.op == "call_function"
                 and operand.target in (dequant_tensor, dequant_channel)
-                for operand in node.args[:2]
+                for operand in operands
             ):
                 return super().run_node(node)
             # Integerization preserves non-f32 Q/DQ contractions in their
             # source floating precision: dequantize first, then contract.
             # Reassociating either BF16/FP16 operand into i32 changes rounding.
-            precisions = tuple(self.dequant_precision(operand) for operand in node.args[:2])
+            precisions = tuple(self.dequant_precision(operand) for operand in operands)
             if any(dtype != torch.float32 for dtype in precisions):
                 return super().run_node(node)
 
             args, kwargs = self.fetch_args_kwargs_from_env(node)
-            output_axis = args[1].ndim - 1 if node.target in matmuls else 0
-            qx, sx, zx, _ = self.qparams(node.args[0], weight_axis=None)
-            qw, sw, zw, weight_channel = self.qparams(node.args[1], weight_axis=output_axis)
+            output_axis = self.value(operands[1]).ndim - 1 if node.target in matmuls else 0
+            qx, sx, zx, _ = self.qparams(operands[0], weight_axis=None)
+            qw, sw, zw, weight_channel = self.qparams(operands[1], weight_axis=output_axis)
+            zw = 0 if zw is None else zw
             xq = self.centered(qx, zx, channel_axis=None)
-            wq = self.centered(qw, 0 if zw is None else zw, channel_axis=weight_channel)
-            bias = args[2] if len(args) > 2 else kwargs.get("bias")
+            wq = self.centered(qw, zw, channel_axis=weight_channel)
+            largest_product = self.magnitude(qx, zx) * self.magnitude(qw, zw)
+            if node.target in matmuls:
+                bias = args[0] if addmm and kwargs.get("beta", 1) != 0 else None
+            else:
+                bias = args[2] if len(args) > 2 else kwargs.get("bias")
 
             if node.target == linear:
                 if xq.ndim < 2 or wq.ndim != 2 or xq.shape[-1] != wq.shape[-1]:
                     raise ValueError(f"invalid integer Linear geometry: {xq.shape}/{wq.shape}")
-                if xq.shape[-1] * 128 * 128 > (1 << 31) - 1:
+                if xq.shape[-1] * largest_product > (1 << 31) - 1:
                     raise ValueError("integer Linear may overflow its i32 accumulator")
                 acc = torch.matmul(xq, wq.transpose(-1, -2))
                 out = acc.to(torch.float32) * torch.as_tensor(
@@ -392,78 +420,84 @@ def run_pt2e_integer_reference(
             if node.target in matmuls:
                 if (
                     xq.ndim < 2
-                    or xq.ndim != wq.ndim
-                    or xq.shape[:-2] != wq.shape[:-2]
+                    or wq.ndim < 2
+                    or wq.ndim > 2 and xq.shape[:-2] != wq.shape[:-2]
                     or xq.shape[-1] != wq.shape[-2]
                 ):
                     raise ValueError(f"invalid integer Matmul geometry: {xq.shape}/{wq.shape}")
-                if xq.shape[-1] * 128 * 128 > (1 << 31) - 1:
+                if xq.shape[-1] * largest_product > (1 << 31) - 1:
                     raise ValueError("integer Matmul may overflow its i32 accumulator")
                 acc = torch.matmul(xq, wq)
                 out = acc.to(torch.float32) * torch.as_tensor(sx, dtype=torch.float32, device=acc.device)
                 out = out * torch.as_tensor(sw, device=acc.device)
                 if weight_channel is not None:
                     out = out.to(torch.float32)
+                if addmm:
+                    out = out * kwargs.get("alpha", 1)
+                if bias is not None:
+                    out = out + bias * kwargs.get("beta", 1)
                 maximum = 0
-                for index in range(math.prod(xq.shape[:-2])):
-                    left = xq.reshape(-1, *xq.shape[-2:])[index]
-                    right = wq.reshape(-1, *wq.shape[-2:])[index].transpose(0, 1)
-                    maximum = max(maximum, _max_partial_sum(left, right))
+                weights = wq.expand(*xq.shape[:-2], *wq.shape[-2:])  # a 2-D weight serves every batch
+                for left, right in zip(xq.reshape(-1, *xq.shape[-2:]), weights.reshape(-1, *wq.shape[-2:]), strict=True):
+                    maximum = max(maximum, _max_partial_sum(left, right.transpose(0, 1)))
                 self.record(node, "matmul", xq, wq, maximum,
-                            reduction_k=int(xq.shape[-1]), reduction_order="k_ascending", bias=None)
+                            reduction_k=int(xq.shape[-1]), reduction_order="k_ascending", bias=bias)
                 self.matmul_count += 1
                 return out
 
-            stride = _pair(args[3] if len(args) > 3 else kwargs.get("stride", 1))
-            padding = _pair(args[4] if len(args) > 4 else kwargs.get("padding", 0))
-            dilation = _pair(args[5] if len(args) > 5 else kwargs.get("dilation", 1))
-            groups = int(args[6] if len(args) > 6 else kwargs.get("groups", 1))
-            if xq.ndim != 4 or wq.ndim != 4:
-                raise ValueError(f"integer Conv2d requires rank-4 NCHW/OIHW, got {xq.shape}/{wq.shape}")
-            if groups < 1 or xq.shape[1] % groups or wq.shape[0] % groups:
-                raise ValueError(f"invalid grouped Conv2d geometry: {xq.shape}/{wq.shape}, groups={groups}")
-            kh, kw = int(wq.shape[-2]), int(wq.shape[-1])
-            if int(wq.shape[1]) * kh * kw * 128 * 128 > (1 << 31) - 1:
-                raise ValueError("integer Conv2d may overflow its i32 accumulator")
-            cols = F.unfold(
-                xq.to(torch.float32), (kh, kw), dilation=dilation,
-                padding=padding, stride=stride).to(torch.int32)
-            batch, _, positions = cols.shape
-            cin_group = int(xq.shape[1]) // groups
-            cout_group = int(wq.shape[0]) // groups
-            cols = cols.reshape(batch, groups, cin_group * kh * kw, positions)
-            weights = wq.reshape(groups, cout_group, cin_group * kh * kw)
-            acc = torch.matmul(weights.unsqueeze(0), cols).reshape(batch, wq.shape[0], positions)
-            oh = (int(xq.shape[2]) + 2 * padding[0] - dilation[0] * (kh - 1) - 1) // stride[0] + 1
-            ow = (int(xq.shape[3]) + 2 * padding[1] - dilation[1] * (kw - 1) - 1) // stride[1] + 1
-            if oh * ow != positions:
-                raise ValueError(f"unfold produced {positions} columns, expected {oh}x{ow}")
-            out = acc.reshape(batch, wq.shape[0], oh, ow).to(torch.float32)
+            if node.target == convolution and (args[6] if len(args) > 6 else kwargs.get("transposed", False)):
+                raise ValueError("integer reference does not cover transposed convolution")
+            rank, batched = wq.ndim - 2, xq.ndim == wq.ndim
+            if rank not in (1, 2, 3) or xq.ndim not in (rank + 1, rank + 2):
+                raise ValueError(f"integer convolution requires 1 to 3 spatial dimensions, got {xq.shape}/{wq.shape}")
+            image = xq if batched else xq.unsqueeze(0)
+            stride = _window(args[3] if len(args) > 3 else kwargs.get("stride", 1), rank)
+            padding = _window(args[4] if len(args) > 4 else kwargs.get("padding", 0), rank)
+            dilation = _window(args[5] if len(args) > 5 else kwargs.get("dilation", 1), rank)
+            at = 8 if node.target == convolution else 6
+            groups = int(args[at] if len(args) > at else kwargs.get("groups", 1))
+            batch, channels = image.shape[:2]
+            cin_group, kernel = int(wq.shape[1]), wq.shape[2:]
+            if groups < 1 or channels != cin_group * groups or wq.shape[0] % groups:
+                raise ValueError(f"invalid grouped convolution geometry: {xq.shape}/{wq.shape}, groups={groups}")
+            reduction = cin_group * math.prod(kernel)
+            if reduction * largest_product > (1 << 31) - 1:
+                raise ValueError("integer convolution may overflow its i32 accumulator")
+            # Windows are [N, C, *out, *kernel], and K is ordered (*kernel, channel).
+            windows = F.pad(image, [extent for extent in reversed(padding) for _ in range(2)])
+            for axis in range(rank):
+                span = dilation[axis] * (kernel[axis] - 1) + 1
+                windows = windows.unfold(axis + 2, span, stride[axis])[..., :: dilation[axis]]
+            out_size = windows.shape[2 : rank + 2]
+            cols = windows.reshape(batch, groups, cin_group, math.prod(out_size), math.prod(kernel))
+            cols = cols.permute(0, 1, 3, 4, 2).reshape(batch, groups, -1, reduction)
+            weights = wq.reshape(groups, -1, cin_group, math.prod(kernel)).transpose(2, 3).reshape(groups, -1, reduction)
+            acc = torch.matmul(weights.unsqueeze(0), cols.transpose(2, 3))
+            out = acc.reshape(batch, wq.shape[0], *out_size).to(torch.float32)
             out = out * torch.as_tensor(sx, dtype=torch.float32, device=acc.device)
             weight_scale = torch.as_tensor(sw, device=acc.device)
             if weight_channel is not None:
-                weight_scale = weight_scale.reshape(1, -1, 1, 1)
+                weight_scale = weight_scale.reshape(1, -1, *[1] * rank)
             out = out * weight_scale
             if weight_channel is not None:
                 out = out.to(torch.float32)
             if bias is not None:
-                out = out + bias.reshape(1, -1, 1, 1)
+                out = out + bias.reshape(1, -1, *[1] * rank)
+            if not batched:
+                out = out.squeeze(0)
             maximum = 0
-            # Prefixes need the *emitted* order. A whole window reduces over (channel, kernel_h, kernel_w),
-            # as F.unfold does above; a gathered dilated one over (kernel_h, kernel_w, channel).
-            order = "channel_kh_kw" if tuple(dilation) == (1, 1) else "kh_kw_channel"
-            prefix_cols, prefix_weights = cols, weights
-            if order == "kh_kw_channel":
-                prefix_cols = cols.reshape(batch, groups, cin_group, kh, kw, positions)
-                prefix_cols = prefix_cols.permute(0, 1, 3, 4, 2, 5).reshape(batch, groups, cin_group * kh * kw, positions)
-                prefix_weights = weights.reshape(groups, cout_group, cin_group, kh, kw)
-                prefix_weights = prefix_weights.permute(0, 1, 3, 4, 2).reshape(groups, cout_group, cin_group * kh * kw)
+            # Prefixes need the *emitted* order. A whole window reduces over (channel, kernel_h, kernel_w);
+            # a gathered one over (*kernel, channel).
+            order = "kh_kw_channel" if rank == 2 else "kernel_channel"
+            if keeps_whole_window(rank, groups, dilation, self.code_zeros(qx, zx), self.code_zeros(qw, zw)):
+                order = "channel_kh_kw"
+                cols, weights = (value.unflatten(-1, (-1, cin_group)).transpose(-1, -2).flatten(-2)
+                                 for value in (cols, weights))
             for batch_index in range(batch):
                 for group_index in range(groups):
-                    left = prefix_cols[batch_index, group_index].transpose(0, 1)
-                    maximum = max(maximum, _max_partial_sum(left, prefix_weights[group_index]))
+                    maximum = max(maximum, _max_partial_sum(cols[batch_index, group_index], weights[group_index]))
             self.record(node, "conv2d", xq, wq, maximum,
-                        reduction_k=cin_group * kh * kw,
+                        reduction_k=reduction,
                         reduction_order=order, bias=bias,
                         geometry={"stride": list(stride), "padding": list(padding),
                                   "dilation": list(dilation), "groups": groups})

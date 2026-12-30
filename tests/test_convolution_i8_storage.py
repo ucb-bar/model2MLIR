@@ -14,7 +14,7 @@ from xdsl.ir.affine import AffineExpr, AffineMap
 
 import m2m
 from m2m.ir import decompositions
-from m2m.ir.decompositions import _identity_signed_i8_storage
+from m2m.ir.decompositions import _signed_i8_storage
 from tests.test_activation_boundary_semantics import descriptor
 from tests.helpers import set_conv_lowering
 
@@ -40,11 +40,48 @@ def cast_generic(*, bits=8, unsigned=False, permuted=False, reduction=False, ext
 
 def test_only_exact_identity_signed_extension_recovers_storage():
     generic, source = cast_generic()
-    assert _identity_signed_i8_storage(generic.results[0]) is source
+    assert _signed_i8_storage(generic.results[0]) == ([], source)
     for option in ({'bits':16}, {'unsigned':True}, {'permuted':True}, {'reduction':True}, {'extra':True}):
         generic, _ = cast_generic(**option)
-        assert _identity_signed_i8_storage(generic.results[0]) is None
-    assert _identity_signed_i8_storage(Block(arg_types=[builtin.TensorType(builtin.i32,[2,2])]).args[0]) is None
+        assert _signed_i8_storage(generic.results[0]) is None
+    assert _signed_i8_storage(Block(arg_types=[builtin.TensorType(builtin.i32,[2,2])]).args[0]) is None
+
+
+MOVES = {
+    "view": lambda x: x.view(3, 4, 5),
+    "permute": lambda x: x.permute(1, 0).reshape(3, 4, 5).permute(0, 2, 1),
+    "expand": lambda x: x.view(12, 1, 5).permute(1, 0, 2).expand(2, 12, 5),
+}
+
+
+@pytest.mark.parametrize("move", MOVES)
+@pytest.mark.parametrize("dtype", [torch.int8, torch.uint8])
+def test_a_product_reads_the_narrow_values_that_were_widened_before_a_move(move, dtype):
+    class Product(torch.nn.Module):
+        def forward(self, x):
+            moved = MOVES[move](x.to(torch.int32))
+            return moved @ moved.transpose(1, 2)
+
+    x = torch.randint(0, 256, (12, 5)).to(dtype)
+    converted = m2m.convert(Product(), (x,))
+    converted.module.verify()
+    dot, = [op for op in converted.module.walk() if op.name == "linalg.generic"
+            and any(it.data == linalg.IteratorType.REDUCTION for it in op.iterator_types)]
+    assert [arg.type for arg in dot.body.block.args] == [builtin.i8, builtin.i8, builtin.i32]
+    extension = "arith.extui" if dtype == torch.uint8 else "arith.extsi"
+    assert [op.name for op in dot.body.block.ops][:2] == [extension] * 2
+
+
+def test_a_value_changed_after_it_was_widened_stays_wide():
+    class Product(torch.nn.Module):
+        def forward(self, x):
+            moved = (x.to(torch.int32) + 1).view(4, 5)
+            return moved @ moved.transpose(0, 1)
+
+    converted = m2m.convert(Product(), (torch.zeros(20, dtype=torch.int8),))
+    dot, = [op for op in converted.module.walk() if op.name == "linalg.generic"
+            and any(it.data == linalg.IteratorType.REDUCTION for it in op.iterator_types)]
+    assert [arg.type for arg in dot.body.block.args] == [builtin.i32] * 3
 
 
 class Conv(torch.nn.Module):

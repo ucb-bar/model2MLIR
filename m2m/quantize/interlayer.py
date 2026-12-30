@@ -385,7 +385,7 @@ def restate_exits(gm: Any, columns: int | None) -> int:
         node, views, bias, relu, scale = product, [], None, False, None
         step = only(node, aten._to_copy.default)
         while step is not None and step.target != q:
-            if step.target in (aten.reshape.default, aten.permute.default):
+            if step.target in (aten.reshape.default, aten.permute.default, aten.clone.default):
                 views.append(step)
             elif step.target == aten.add.Tensor and scale is None and bias is None and not relu:
                 bias = frozen(step.args[1])
@@ -401,7 +401,7 @@ def restate_exits(gm: Any, columns: int | None) -> int:
             elif step.target != aten._to_copy.default or step.kwargs.get("dtype") != torch.float32:
                 break
             node = step
-            step = only(node, q, aten.reshape.default, aten.permute.default, aten.add.Tensor, aten.mul.Tensor,
+            step = only(node, q, aten.reshape.default, aten.permute.default, aten.clone.default, aten.add.Tensor, aten.mul.Tensor,
                         aten.relu.default, aten.relu_.default, aten._to_copy.default)
         if step is None or step.target != q or scale is None or step.args[1:3] != (1.0, 0):
             continue
@@ -441,7 +441,7 @@ def restate_exits(gm: Any, columns: int | None) -> int:
             value = emit(aten.clamp.default, emit(aten.round.default, value), float(step.args[3]), float(step.args[4]))
             value = emit(aten._to_copy.default, value, dtype=torch.int8)
             for view in views:
-                value = emit(view.target, value, *view.args[1:])
+                value = emit(view.target, value, *view.args[1:], **view.kwargs)
         step.replace_all_uses_with(value)
         _erase_unread(graph, step)
         done += 1

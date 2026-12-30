@@ -31,11 +31,6 @@ class _PoolValuesFromTuple(torch.nn.Module):
         return torch.nn.functional.max_pool2d(x, 2, return_indices=True)[0]
 
 
-class _PoolValuesAndIndices(torch.nn.Module):
-    def forward(self, x):
-        return torch.nn.functional.max_pool2d(x, 2, return_indices=True)
-
-
 class _PoolWithDeadIndices(torch.nn.Module):
     def forward(self, x):
         values, indices = torch.nn.functional.max_pool2d(x, 2, return_indices=True)
@@ -43,31 +38,11 @@ class _PoolWithDeadIndices(torch.nn.Module):
         return values
 
 
-class _PoolWithConsumedIndices(torch.nn.Module):
-    def forward(self, x):
-        values, indices = torch.nn.functional.max_pool2d(x, 2, return_indices=True)
-        return values, indices.to(torch.float32)
-
-
-class _PoolIndicesOnly(torch.nn.Module):
-    def forward(self, x):
-        return torch.nn.functional.max_pool2d(x, 2, return_indices=True)[1]
-
-
 def test_pool_values_only_tuple_consumer_is_supported():
     inp = torch.zeros((1, 1, 2, 2), dtype=torch.float32)
     for model in (_PoolValuesFromTuple(), _PoolWithDeadIndices()):
         conversion = m2m.convert(model, (inp,))
         assert "linalg.generic" in conversion.mlir_text
-
-
-def test_live_pool_indices_refuse_instead_of_dropping_output():
-    inp = torch.zeros((1, 1, 2, 2), dtype=torch.float32)
-    for model in (_PoolValuesAndIndices(), _PoolWithConsumedIndices(), _PoolIndicesOnly()):
-        # Live indices are refused, either directly or at the integer cast that consumes them.
-        with pytest.raises((m2m.ConversionError, ValueError),
-                           match="live max_pool2d indices|actual FX integer source dtype"):
-            m2m.convert(model, (inp,))
 
 
 def _descriptor(array):

@@ -494,7 +494,10 @@ def quantize_program(
     heads = stats["static_heads"]["integer_contractions"]
     if not annotated and not heads:  # nothing the recipe places: the program stays in float
         return None, float_only, [], None
-    reference = run_pt2e_integer_reference(quantized, program.inputs, expected_contractions=annotated)
+    try:
+        reference = run_pt2e_integer_reference(quantized, program.inputs, expected_contractions=annotated)
+    except ValueError as error:
+        raise CaptureError(f"{program.name}: {error}") from error
     integer, receipt = integerize_pt2e(quantized, program.inputs)
     if receipt["refusals"]:
         raise CaptureError(f"{program.name}: contractions left in float: {receipt['refusals'][:3]}")

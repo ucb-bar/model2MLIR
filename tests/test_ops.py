@@ -400,7 +400,7 @@ class _SpectralGating(torch.nn.Module):
 
 
 def test_spectral_gating_lowers_to_contractions():
-    """The whole rfft2 -> gate -> irfft2 chain must reach real matmuls with nothing opaque."""
+    """The whole rfft2 -> gate -> irfft2 chain must reach matrix products with nothing opaque."""
     import m2m
     from tests.helpers import opaque_report
 
@@ -408,7 +408,10 @@ def test_spectral_gating_lowers_to_contractions():
     r = m2m.convert(_SpectralGating(8).eval(), (torch.randn(1, 196, 8),))
     assert sum(opaque_report(r.mlir_text).values()) == 0, opaque_report(r.mlir_text)
     # 2 for the real-input forward axis, 4 for the complex forward axis, 4 + 2 inverse.
-    assert r.mlir_text.count("linalg.matmul") == 12, r.mlir_text.count("linalg.matmul")
+    # They are generics, because a zero coefficient takes no part.
+    contractions = [op for op in r.module.walk() if op.name == "linalg.generic" and len(op.inputs) == 2
+                    and [kind.data.value for kind in op.iterator_types] == ["parallel", "parallel", "reduction"]]
+    assert len(contractions) == 12
     # No complex ELEMENT TYPE may survive (a `prov.orig_dtype = "complex64"` annotation is
     # expected and wanted -- it records what the value logically was).
     assert "complex<" not in r.mlir_text, "a complex element type leaked into the IR"

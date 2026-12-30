@@ -232,7 +232,7 @@ def _fold(where, start, count, stride, initial, update):
     return list(loop.results)
 
 
-def default_x86_bf16_layer_norm(x, weight, bias, eps):
+def default_x86_bf16_layer_norm(x, weight, bias, eps, *, statistics=False):
     """Emit PyTorch's qualified BF16 LayerNorm over the innermost axis.
 
     RowwiseMoments reads 16 BF16 values per vector as two 8-lane FP32 halves.
@@ -240,7 +240,8 @@ def default_x86_bf16_layer_norm(x, weight, bias, eps):
     halves into a cascade stack of depth ceil(log2(chunks)), and the eight lanes
     are merged last, after a serial Welford pass over the tail. Every multiply-add
     rounds twice. The output is ((x * rstd + (-rstd * mean)) * gamma + beta),
-    rounded once to BF16, with rstd = 1 / sqrt(var + eps).
+    rounded once to BF16, with rstd = 1 / sqrt(var + eps). With ``statistics``, the
+    FP32 mean and rstd follow the result.
     """
     import numpy as np
     from xdsl.dialects.arith import DivfOp, MulfOp, NegfOp, SubfOp
@@ -261,7 +262,7 @@ def default_x86_bf16_layer_norm(x, weight, bias, eps):
     chunks = -(-vectors // chunk)
     depth = max(chunks - 1, 0).bit_length()
 
-    block = Block(arg_types=[f32, f32])
+    block = Block(arg_types=[f32] * (3 if statistics else 2))
     ops = []
     indices = [_emit(ops, IndexOp(axis)) for axis in range(len(rows))]
 
@@ -349,13 +350,13 @@ def default_x86_bf16_layer_norm(x, weight, bias, eps):
     variance = _emit(ops, DivfOp(m2, _constant(ops, width)))
     rstd = _emit(ops, DivfOp(one, _emit(ops, SqrtOp(add(ops, variance, _constant(ops, eps))))))
     shift = mul(ops, _emit(ops, NegfOp(rstd)), m1)
-    block.add_ops([*ops, LinalgYieldOp(rstd, shift)])
+    block.add_ops([*ops, LinalgYieldOp(*(rstd, shift, m1)[:len(block.args)])])
 
     row_type = TensorType(f32, rows)
-    stats_empty = [EmptyOp([], row_type), EmptyOp([], row_type)]
+    stats_empty = [EmptyOp([], row_type) for _ in block.args]
     identity = AffineMapAttr(AffineMap.identity(len(rows)))
-    stats = GenericOp([], [e.results[0] for e in stats_empty], Region(block), [identity, identity],
-                      [IteratorTypeAttr(IteratorType.PARALLEL)] * len(rows), [row_type, row_type])
+    stats = GenericOp([], [e.results[0] for e in stats_empty], Region(block), [identity] * len(stats_empty),
+                      [IteratorTypeAttr(IteratorType.PARALLEL)] * len(rows), [row_type] * len(stats_empty))
     result = [*stats_empty, stats]
     keep = [*rows, 1]
     scale = _keepdim_reshape(result, stats.results[0], rows, keep, f32)
@@ -380,7 +381,10 @@ def default_x86_bf16_layer_norm(x, weight, bias, eps):
     built = _elementwise([x, scale, offset, *params], TensorType(bf16, shape), normalize, input_maps=maps)
     if built is None:
         return None
-    return [*result, *built[0]], built[1]
+    result += built[0]
+    if not statistics:
+        return result, built[1]
+    return result, built[1], _keepdim_reshape(result, stats.results[2], rows, keep, f32), scale
 
 
 def default_x86_softmax(x):

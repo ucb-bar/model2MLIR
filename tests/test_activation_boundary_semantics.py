@@ -50,7 +50,8 @@ def descriptor(array):
     )
 
 
-def native_activation(tmp_path, model, array, optimization):
+def native_entry(tmp_path, model, example, optimization, results="buffer-results-to-out-params{modify-public-functions},"):
+    """The compiled program. Without ``results`` its first argument takes the descriptor of the result."""
     translate = os.environ.get("MODEL2MLIR_MLIR_TRANSLATE") or shutil.which("mlir-translate")
     clang = os.environ.get("MODEL2MLIR_CLANG") or shutil.which("clang")
     if not translate or not clang:
@@ -59,9 +60,6 @@ def native_activation(tmp_path, model, array, optimization):
     if not opt.is_file():
         pytest.skip("native activation controls require mlir-opt beside mlir-translate")
 
-    # Runtime boundary values are supplied after compilation; they are not
-    # constants or compiler-selected example values in the exported program.
-    example = torch.zeros(array.shape, dtype=torch.from_numpy(array).dtype)
     converted = m2m.convert(model, (example,))
     converted.module.verify()
     assert "func.call" not in converted.mlir_text
@@ -72,8 +70,8 @@ def native_activation(tmp_path, model, array, optimization):
     source.write_text(str(converted.module), encoding="utf-8")
     pipeline = (
         "builtin.module(one-shot-bufferize{bufferize-function-boundaries},"
-        "buffer-results-to-out-params{modify-public-functions},convert-linalg-to-loops,"
-        "expand-strided-metadata,lower-affine,convert-scf-to-cf,convert-math-to-libm,"
+        + results + "convert-linalg-to-loops,"
+        "expand-strided-metadata,lower-affine,convert-scf-to-cf,math-expand-ops{ops=rsqrt},convert-math-to-libm,"
         "convert-arith-to-llvm,finalize-memref-to-llvm,convert-func-to-llvm,"
         "convert-cf-to-llvm,reconcile-unrealized-casts)"
     )
@@ -87,6 +85,14 @@ def native_activation(tmp_path, model, array, optimization):
     ], check=True, capture_output=True)
     entry = ctypes.CDLL(str(library))._mlir_ciface_forward
     entry.argtypes, entry.restype = [ctypes.c_void_p, ctypes.c_void_p], None
+    return entry
+
+
+def native_activation(tmp_path, model, array, optimization):
+    # Runtime boundary values are supplied after compilation; they are not
+    # constants or compiler-selected example values in the exported program.
+    example = torch.zeros(array.shape, dtype=torch.from_numpy(array).dtype)
+    entry = native_entry(tmp_path, model, example, optimization)
     # Scalar floating bounds can promote an integer input to floating output.
     # The output descriptor must follow the captured result dtype, not the input.
     output = np.empty_like(model(example).numpy())
