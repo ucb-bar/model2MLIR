@@ -185,6 +185,9 @@ def _emit_reshape(source: SSAValue, out_shape: list[int], elem: Any):
         return None
     if in_shape == out_shape:
         return [], source  # identity reshape
+    if 0 in out_shape:  # LLVM 24 expand-strided-metadata makes an invalid cast of an empty expand_shape.
+        empty = _make_empty(TensorType(elem, out_shape))
+        return [empty], empty.results[0]
 
     from xdsl.dialects.tensor import CollapseShapeOp, ExpandShapeOp
 
